@@ -281,22 +281,29 @@ Optional<Stmt> MakeMxKTailFill(const Copy &copy, LogicalAxis semantic_k_axis,
   size_t ndim = copy->dst_range.size();
   size_t k_axis = semantic_k_axis == LogicalAxis::kRow ? ndim - 2 : ndim - 1;
   size_t mn_axis = semantic_k_axis == LogicalAxis::kRow ? ndim - 1 : ndim - 2;
-  PrimExpr zero = make_zero(copy->dst_range[k_axis]->extent.dtype());
-  if (!analyzer->CanProveEqual(copy->dst_range[k_axis]->min, zero) ||
-      !analyzer->CanProveEqual(copy->dst_range[mn_axis]->min, zero)) {
-    return std::nullopt;
-  }
-
   PrimExpr actual_k = analyzer->Simplify(copy->dst_range[k_axis]->extent);
-  PrimExpr shape_k = copy->dst->shape[k_axis];
-  PrimExpr shape_mn = copy->dst->shape[mn_axis];
   auto C = [&](int64_t value) { return make_const(actual_k.dtype(), value); };
+  PrimExpr k_min =
+      analyzer->Simplify(cast(actual_k.dtype(), copy->dst_range[k_axis]->min));
+  PrimExpr mn_min =
+      analyzer->Simplify(cast(actual_k.dtype(), copy->dst_range[mn_axis]->min));
+  PrimExpr actual_mn = analyzer->Simplify(
+      cast(actual_k.dtype(), copy->dst_range[mn_axis]->extent));
+  PrimExpr shape_k = cast(actual_k.dtype(), copy->dst->shape[k_axis]);
   PrimExpr k64 = analyzer->Simplify(FloorDiv(actual_k + C(63), C(64)) * C(64));
   ICHECK(analyzer->CanProveEqual(FloorMod(shape_k, C(64)), C(0)))
       << "Ascend MX K-tail fill requires the L1 K allocation extent to "
          "be divisible by 64, got "
       << shape_k << " for buffer " << copy->dst->name << " with shape "
       << copy->dst->shape << " and layout kind " << static_cast<int>(info.kind);
+  ICHECK(analyzer->CanProveEqual(FloorMod(k_min, C(64)), C(0)))
+      << "Ascend MX K-tail fill requires a 64-aligned L1 K slice origin, got "
+      << k_min << " for buffer " << copy->dst->name;
+  ICHECK(analyzer->CanProve(k_min + k64 <= shape_k))
+      << "Ascend MX K-tail fill requires k_min + k64 <= L1 K allocation "
+         "extent, got k_min="
+      << k_min << ", k64=" << k64 << ", shape_k=" << shape_k << " for buffer "
+      << copy->dst->name;
 
   bool is_k_major = semantic_k_axis == info.c0_axis;
 
@@ -309,18 +316,22 @@ Optional<Stmt> MakeMxKTailFill(const Copy &copy, LogicalAxis semantic_k_axis,
     PrimExpr padded_k =
         analyzer->Simplify(FloorDiv(actual_k + C(c0 - 1), C(c0)) * C(c0));
     needs_fill = analyzer->Simplify(padded_k < k64);
-    fill_region.Set(k_axis, Range::FromMinExtent(
-                                padded_k, analyzer->Simplify(k64 - padded_k)));
-    fill_region.Set(mn_axis, Range::FromMinExtent(C(0), shape_mn));
+    fill_region.Set(k_axis,
+                    Range::FromMinExtent(analyzer->Simplify(k_min + padded_k),
+                                         analyzer->Simplify(k64 - padded_k)));
+    fill_region.Set(mn_axis, Range::FromMinExtent(mn_min, actual_mn));
   } else {
-    ICHECK(analyzer->CanProveEqual(FloorMod(shape_mn, info.c0), C(0)))
-        << "Ascend MX K-tail fill requires a MajorMN extent divisible by "
-           "the operand C0 width, got MN="
-        << shape_mn << " and C0=" << info.c0;
+    PrimExpr c0_expr = cast(actual_k.dtype(), info.c0);
+    ICHECK(analyzer->CanProveEqual(FloorMod(mn_min, c0_expr), C(0)) &&
+           analyzer->CanProveEqual(FloorMod(actual_mn, c0_expr), C(0)))
+        << "Ascend MX K-tail fill requires a MajorMN slice aligned to "
+           "the operand C0 width, got min="
+        << mn_min << ", extent=" << actual_mn << " and C0=" << info.c0;
     PrimExpr tail_k = analyzer->Simplify(k64 - actual_k);
     needs_fill = analyzer->Simplify(actual_k < k64);
-    fill_region.Set(k_axis, Range::FromMinExtent(actual_k, tail_k));
-    fill_region.Set(mn_axis, Range::FromMinExtent(C(0), shape_mn));
+    fill_region.Set(k_axis, Range::FromMinExtent(
+                                analyzer->Simplify(k_min + actual_k), tail_k));
+    fill_region.Set(mn_axis, Range::FromMinExtent(mn_min, actual_mn));
   }
 
   if (is_zero(needs_fill) || analyzer->CanProve(Not(needs_fill)))

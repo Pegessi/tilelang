@@ -215,6 +215,51 @@ def test_mx_padding_rejects_an_incomplete_physical_scale_group():
         transform.AscendInsertOOBPadding()(before)
 
 
+def test_mx_copy_pads_nonzero_origin_l1_slice_tail():
+    a = tirx.decl_buffer((64, 128), "float8_e4m3fn", name="A")
+    l1 = tirx.decl_buffer((64, 256), "float8_e4m3fn", name="l1", scope="shared.l1")
+    scale = tirx.decl_buffer((64, 4), "int16", name="scale", scope="shared.l1")
+    l0a = tirx.decl_buffer((64, 256), "float8_e4m3fn", name="l0a", scope="shared.l0a")
+    l0b = tirx.decl_buffer((32, 256), "float8_e4m3fn", name="l0b", scope="shared.l0b")
+    sfa = tirx.decl_buffer((64, 4), "int16", name="sfa", scope="shared.l0a.sf")
+    sfb = tirx.decl_buffer((32, 4), "int16", name="sfb", scope="shared.l0b.sf")
+    acc = tirx.decl_buffer((64, 32), "float32", name="acc", scope="shared.l0c")
+    src_reg = tirx.BufferRegion(
+        a,
+        [tvm.ir.Range.from_min_extent(0, 32), tvm.ir.Range.from_min_extent(0, 65)],
+    )
+    dst_reg = tirx.BufferRegion(
+        l1,
+        [tvm.ir.Range.from_min_extent(32, 32), tvm.ir.Range.from_min_extent(64, 65)],
+    )
+    body = tirx.SeqStmt(
+        [
+            tirx.Evaluate(T.copy(src_reg, dst_reg)),
+            tirx.Evaluate(T.copy(l1, l0a)),
+            tirx.Evaluate(T.copy(scale, sfa)),
+            tirx.Evaluate(T.gemm_blockscaled(l0a, l0b, acc, sfa, sfb, transpose_A=False, transpose_B=True, clear_accum=True)),
+        ]
+    )
+    root = tirx.SBlock(
+        [],
+        [],
+        [],
+        "root",
+        body,
+        alloc_buffers=[l1, scale, l0a, l0b, acc, sfa, sfb],
+        annotations={
+            "tl.l0_sf_bindings": {sfa.data: l0a.data, sfb.data: l0b.data},
+            "layout_map": {l1: make_ascend_major_k_layout(l1)},
+        },
+    )
+    before = tvm.IRModule({"main": tirx.PrimFunc([a.data], tirx.SBlockRealize([], True, root), buffer_map={a.data: a})})
+    after = transform.AscendInsertOOBPadding()(before)
+    (fill,) = calls(after, "tl.tileop.fill")
+    region = fill.args[0]
+    assert [int(x) for x in region.args[0].indices] == [32, 160]
+    assert [int(x) for x in region.args[2:]] == [32, 32]
+
+
 @pytest.mark.parametrize("batch_begin", [0, 2, 3, 5])
 def test_batch_tail_clamps_without_fill(batch_begin):
     before = _copy_module((3, 16, 32), (5, 16, 32), [batch_begin, 0, 0], [4, 16, 32], dst_min=[1, 0, 0], dst_extent=[4, 16, 32])
