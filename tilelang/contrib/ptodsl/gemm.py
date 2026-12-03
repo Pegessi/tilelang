@@ -318,7 +318,7 @@ class PTOGemmL1Template:
     ):
         stage = sk & 1
         pto.wait_flag("MTE1", "M", event_id=stage)
-        if sk == 0 and not isinstance(clear_accum, bool):
+        if sk == 0 and not isinstance(clear_accum, (bool, int)):
             with pto.if_(clear_accum) as clear_br:
                 with clear_br.then_:
                     self._emit_mad_with_unit_flag(a_l0_0, b_l0_0, acc, sk, True, unit_flag_ctrl, tf32_mode)
