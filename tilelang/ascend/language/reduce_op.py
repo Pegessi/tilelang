@@ -17,6 +17,7 @@ from __future__ import annotations
 from tvm import tirx
 
 from tilelang.language.common import evaluate
+from tilelang.language.customize import view
 from tilelang.language.reduce_op import (
     _REDUCE_OP_KEY,
     _legalize_dim,
@@ -66,13 +67,23 @@ def reduce(
             raise ValueError(f"reduce_{reduce_type} requires an integer/bool buffer, got dtype {out_buffer.dtype}")
     buf_shape = retrieve_shape(buffer)
     out_shape = retrieve_shape(out)
-    expected_shapes = [buf_shape[:dim] + buf_shape[dim + 1 :], buf_shape[:dim] + [1] + buf_shape[dim + 1 :]]
+    expected_1d = buf_shape[:dim] + buf_shape[dim + 1 :]
+    expected_keepdim = buf_shape[:dim] + [1] + buf_shape[dim + 1 :]
+    expected_shapes = [expected_1d, expected_keepdim]
     if list(out_shape) not in expected_shapes:
         expected_shapes_str = " or ".join(map(str, expected_shapes))
         raise ValueError(
             f"Invalid reduce output shape, buffer shape is {buf_shape}, dim is {dim}, "
             f"output shape is {out_shape}, expected shapes are {expected_shapes_str}"
         )
+    if len(buf_shape) != 2 or dim not in (0, 1):
+        raise ValueError(f"T.reduce inside SimdVF requires a 2D input buffer and dim in (0, 1), got shape {buf_shape} and dim={dim}")
+    if list(out_shape) == expected_keepdim:
+        out_reg = to_buffer_region(out)
+        if all(r.min == 0 and r.extent == s for r, s in zip(out_reg.region, out_reg.buffer.shape)):
+            out = view(out_reg.buffer, shape=tuple(expected_1d))
+        else:
+            raise ValueError("T.reduce inside SimdVF does not support sliced keepdim output regions; pass a 1D view instead")
 
     annotations = _normalize_annotations(annotations)
     if batch > 1:
