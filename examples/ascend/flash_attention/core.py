@@ -70,7 +70,7 @@ def flash_attention_fwd(
     # real limits of the current kernel, not tunables — validate explicitly
     # rather than advertise flexibility the code does not have.
     assert head_dim == 128, "The SIMD packing path requires head_dim == 128."
-    assert BR % 2 == 0
+    assert BR == 2 * VL, "The SIMD softmax path requires block_q == 128."
     assert BC == 2 * VL
     assert q_len % BR == 0
     assert kv_len % BC == 0
