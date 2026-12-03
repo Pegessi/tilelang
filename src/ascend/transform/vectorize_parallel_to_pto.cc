@@ -763,10 +763,14 @@ private:
           start_idx.push_back(
               analyzer_.Simplify(BindChunkToQ(SubstituteLaneZero(idx))));
         }
+        const int64_t vec_elems =
+            std::max<int64_t>(1, 2048 / load->dtype.bits());
+        const int64_t load_extent =
+            ((lanes_ + vec_elems - 1) / vec_elems) * vec_elems;
         PrimExpr ptr =
             Call(DataType::Handle(), tl::access_ptr(),
                  {BufferLoad(load->buffer, start_idx),
-                  IntImm(DataType::Int(32), static_cast<int>(lanes_)),
+                  IntImm(DataType::Int(32), static_cast<int>(load_extent)),
                   IntImm(DataType::Int(32), 1)});
         // VMI with a return value goes through EmitBind.
         return EmitBind("vload",
