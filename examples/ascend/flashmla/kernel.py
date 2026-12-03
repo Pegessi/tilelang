@@ -26,8 +26,8 @@ def sparse_attention(
     extra_format="fp8",
     extra_index_stride=None,
     variable_extra_lengths=False,
-    kv_storage_bytes=1,
-    extra_storage_bytes=1,
+    kv_storage_bytes=None,
+    extra_storage_bytes=None,
     cache_hint=0,
     pipeline_stages=True,
 ):
@@ -37,14 +37,23 @@ def sparse_attention(
         raise ValueError("Supported formats are BF16 prefill and FP8 main / FP8 or FP4 extra decode")
     if extra_topk < 0 or extra_topk % 64:
         raise ValueError("extra_topk must be a nonnegative multiple of 64")
-    if max(kv_storage_bytes, extra_storage_bytes) >= 2**32:
-        raise ValueError("KV byte offsets must fit uint32")
     decode = kv_format != "bf16"
     extra_fp4 = extra_format == "fp4"
+    if kv_storage_bytes is None:
+        kv_storage_bytes = nk * 528 if decode else 1
+    if extra_storage_bytes is None:
+        extra_storage_bytes = nk * (288 if extra_fp4 else 528) if (decode and extra_topk > 0) else 1
+    if kv_storage_bytes <= 0 or extra_storage_bytes <= 0:
+        raise ValueError("kv_storage_bytes and extra_storage_bytes must be positive")
+    if max(kv_storage_bytes, extra_storage_bytes) >= 2**32:
+        raise ValueError("KV byte offsets must fit uint32")
     valid_limit = T.uint32(2147483648) if decode else nk
-    q_strides = q_strides or (64 * 512, 512, 1)
-    index_stride = index_stride or topk
-    extra_index_stride = extra_index_stride or max(extra_topk, 1)
+    if q_strides is None:
+        q_strides = (64 * 512, 512, 1)
+    if index_stride is None:
+        index_stride = topk
+    if extra_index_stride is None:
+        extra_index_stride = max(extra_topk, 1)
     nb0 = topk // 64
     nb = nb0 + extra_topk // 64
     # Explicit query slots repeat every 2*nb lexical KV iterations.
