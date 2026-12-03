@@ -370,8 +370,9 @@ def vld(addr, dist="NORM", *, post_inc=None):
         vec_dtype = _vec_dtype(elem_dtype)
         pair = tirx.call_intrin(vec_dtype, _Op("tl.simd.vld"), addr, dist, post_inc)
         return SimdPair(_bind(pair), (vec_dtype, "handle"))
+    mutable_pointer = isinstance(addr, BufferLoad) and addr.buffer.scope() == "local.var" and str(addr.dtype) == "handle"
     if isinstance(addr, BufferLoad):
-        elem_dtype = str(addr.buffer.dtype)
+        elem_dtype = _ubuf_ptr_dtype(addr) if mutable_pointer else str(addr.buffer.dtype)
         elem_bits = _ELEM_BITS.get(elem_dtype)
         lanes = _vreg_lanes(elem_dtype)
         extent = lanes
@@ -402,7 +403,8 @@ def vld(addr, dist="NORM", *, post_inc=None):
                 extent = lanes // 2
             elif dist.startswith("DS_"):
                 extent = lanes * 2
-        addr = access_ptr(addr, "r", extent=extent)
+        if not mutable_pointer:
+            addr = access_ptr(addr, "r", extent=extent)
         vec_dtype = f"{elem_dtype}x{lanes}"
     else:
         inner_load = addr.args[0]
@@ -429,12 +431,14 @@ def vld2(addr, dist="DINTLV_B16", off=None):
     """
     if isinstance(dist, str) and dist not in _VLD2_DISTS:
         raise ValueError(f"vld2 only supports dist in {_VLD2_DISTS}, got {dist!r}")
+    mutable_pointer = isinstance(addr, BufferLoad) and addr.buffer.scope() == "local.var" and str(addr.dtype) == "handle"
     if isinstance(addr, BufferLoad):
-        elem_dtype = str(addr.buffer.dtype)
+        elem_dtype = _ubuf_ptr_dtype(addr) if mutable_pointer else str(addr.buffer.dtype)
         lanes = _vreg_lanes(elem_dtype)
         # Dual-dest deinterleave always consumes 2x vector width from UB.
         extent = lanes * 2
-        addr = access_ptr(addr, "r", extent=extent)
+        if not mutable_pointer:
+            addr = access_ptr(addr, "r", extent=extent)
         vec_dtype = f"{elem_dtype}x{lanes}"
     else:
         # Pre-wrapped access_ptr: this path does not auto-double the footprint
@@ -464,18 +468,23 @@ def vsts(addr, src, mask=None, dist="NORM_B32", extent=None):
     """
     if mask is None:
         mask = _default_mask(src.dtype)
+    mutable_pointer = isinstance(addr, BufferLoad) and addr.buffer.scope() == "local.var" and str(addr.dtype) == "handle"
     if isinstance(addr, BufferLoad):
-        lanes = _vreg_lanes(addr.buffer.dtype)
-        if extent is None:
-            extent = lanes
-            if isinstance(dist, str):
-                if dist.startswith("ONEPT_"):
-                    extent = 1
-                elif dist.startswith("PK_"):
-                    extent = lanes // 2
-                elif dist.startswith("PK4_"):
-                    extent = lanes // 4
-        addr = access_ptr(addr, "w", extent=extent)
+        if mutable_pointer:
+            if _ubuf_ptr_dtype(addr) != str(src.dtype).split("x")[0]:
+                raise TypeError("vsts source element dtype must match the pointer dtype")
+        else:
+            lanes = _vreg_lanes(addr.buffer.dtype)
+            if extent is None:
+                extent = lanes
+                if isinstance(dist, str):
+                    if dist.startswith("ONEPT_"):
+                        extent = 1
+                    elif dist.startswith("PK_"):
+                        extent = lanes // 2
+                    elif dist.startswith("PK4_"):
+                        extent = lanes // 4
+            addr = access_ptr(addr, "w", extent=extent)
     return tirx.call_intrin("void", _Op("tl.simd.vsts"), addr, src, mask, dist)
 
 
@@ -490,10 +499,13 @@ def vst2(addr, src0, src1):
     dtype = tvm.DataType(src0.dtype)
     if str(src0.dtype) != str(src1.dtype) or dtype.bits not in (8, 16, 32) or dtype.lanes != 2048 // dtype.bits:
         raise TypeError("vst2 requires two matching full vectors with 8/16/32-bit elements")
+    mutable_pointer = isinstance(addr, BufferLoad) and addr.buffer.scope() == "local.var" and str(addr.dtype) == "handle"
     if isinstance(addr, BufferLoad):
-        if str(addr.buffer.dtype) != str(src0.dtype).split("x")[0]:
+        expected_elem = _ubuf_ptr_dtype(addr) if mutable_pointer else str(addr.buffer.dtype)
+        if expected_elem != str(src0.dtype).split("x")[0]:
             raise TypeError("vst2 destination element dtype must match the source vectors")
-        addr = access_ptr(addr, "w", extent=dtype.lanes * 2)
+        if not mutable_pointer:
+            addr = access_ptr(addr, "w", extent=dtype.lanes * 2)
     return tirx.call_intrin("void", _Op("tl.simd.vst2"), addr, src0, src1)
 
 
