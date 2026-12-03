@@ -233,6 +233,31 @@ private:
                    << control->task->stmt;
       }
       candidate &= control_available;
+
+      auto task_sid = GetTaskSubcore(task->stmt);
+      // Direct loop_break tasks belonging to `control` (not nested inner loops,
+      // which only break their own inner loop) constrain `control`'s tasks.
+      for (const auto &ch : control->children) {
+        if (!ch->IsTask()) {
+          continue;
+        }
+        const auto *brk = static_cast<const TaskNode *>(ch.get());
+        if (!brk->ContainsLoopBreak() || brk == task) {
+          continue;
+        }
+        auto brk_sid = GetTaskSubcore(brk->stmt);
+        if (brk_sid && brk_sid != task_sid) {
+          continue;
+        }
+        CoreMask brk_available = brk->GetCoreMask();
+        if ((candidate & brk_available) == kCoreUnassigned) {
+          LOG(FATAL)
+              << "Cannot place task inside a loop whose loop_break exit is "
+                 "restricted to "
+              << CoreMaskName(brk_available) << ": " << task->stmt;
+        }
+        candidate &= brk_available;
+      }
     }
     return candidate;
   }
