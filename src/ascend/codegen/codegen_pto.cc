@@ -2743,7 +2743,10 @@ std::string CodeGenTileLangPTO::ScalarLoad(const BufferNode *buffer,
   }
 
   std::string index_str = RemoveOutermostParentheses(PrintExpr_(index));
-  if (inside_simtvf_body_ && (scope == "local.fragment" || scope == "local")) {
+  const bool is_persistent_local =
+      persistent_buffer_vars_.count(buffer->data.get()) != 0;
+  if ((inside_simtvf_body_ || is_persistent_local) &&
+      (scope == "local.fragment" || scope == "local")) {
     ICHECK(IsSupportedSIMTLocalScalarAccessType(buffer->dtype))
         << "PTO SIMT local scalar load supports float16, float32, bfloat16, "
            "int8, uint8, int32, uint32, and FP8 only, got "
@@ -2811,7 +2814,9 @@ void CodeGenTileLangPTO::EmitScalarStore(const BufferNode *buffer,
   }
 
   if (scope == "local.fragment" || scope == "local") {
-    if (inside_simtvf_body_) {
+    const bool is_persistent_local =
+        persistent_buffer_vars_.count(buffer->data.get()) != 0;
+    if (inside_simtvf_body_ || is_persistent_local) {
       // The index addresses scalar storage, including lanes of vector locals.
       DataType dtype = buffer->dtype.element_of();
       ICHECK(IsSupportedSIMTLocalScalarAccessType(dtype))
@@ -2953,7 +2958,7 @@ void CodeGenTileLangPTO::EmitBufferAllocation(const Buffer &buffer) {
         persistent_buffer_vars_.count(buffer->data.get()) != 0;
     DataType elem =
         buffer->dtype.is_vector() ? buffer->dtype.element_of() : buffer->dtype;
-    if (inside_simtvf_body_) {
+    if (inside_simtvf_body_ || persistent) {
       ICHECK(FindVmiAllocArray_(buffer.get(),
                                 "PTO VMI register array allocation") == nullptr)
           << "PTO VMI register array `" << buffer->name
@@ -2968,13 +2973,6 @@ void CodeGenTileLangPTO::EmitBufferAllocation(const Buffer &buffer) {
       stream << vid << " = pto.alloc_buffer(("
              << opt_size.value() * buffer->dtype.lanes() << ",), "
              << SIMTLocalStorageTypeName(elem) << ")\n";
-    } else if (persistent) {
-      ICHECK(IsFloat32(buffer->dtype))
-          << "PTO persistent local allocation currently supports float32 "
-             "only, got "
-          << buffer->dtype;
-      stream << vid << " = pto.alloc_buffer((" << opt_size.value() << ",), "
-             << ScalarType(elem) << ")\n";
     } else if (buffer->dtype.is_vector()) {
       // Keep vector-register slots as independent Python names.  PTOAS's AST
       // liveness analysis tracks Name stores as scf.for iter_args, but cannot
@@ -8698,6 +8696,13 @@ void CodeGenTileLangPTO::EmitScalarizedLoad(const BufferLoadNode *op,
       index_str = RemoveOutermostParentheses(PrintExpr_(ramp->base));
     }
     if (scope == "local.fragment" || scope == "local") {
+      if (persistent_buffer_vars_.count(op->buffer->data.get()) != 0) {
+        std::string value = "pto.load(" + GetVarID(op->buffer->data.get()) +
+                            ", " + index_str +
+                            ", contiguous=" + std::to_string(lanes) + ")";
+        os << SimtLocalLoadAdapter(value, element_dtype);
+        return;
+      }
       // Non-SIMT local buffers are Python lists; rebuild a typed vector from
       // their scalar lanes instead of calling pto.load on the list.
       const std::string list_ref = GetVarID(op->buffer->data.get());
@@ -8967,6 +8972,14 @@ void CodeGenTileLangPTO::EmitScalarizedStore(const BufferStoreNode *op) {
       index_str = RemoveOutermostParentheses(PrintExpr_(ramp->base));
     }
     if (scope == "local.fragment" || scope == "local") {
+      if (persistent_buffer_vars_.count(op->buffer->data.get()) != 0) {
+        PrintIndent();
+        stream << "pto.store("
+               << SimtLocalStoreAdapter(value, op->buffer->dtype.element_of())
+               << ", " << GetVarID(op->buffer->data.get()) << ", " << index_str
+               << ", contiguous=" << value_dtype.lanes() << ")\n";
+        return;
+      }
       // Non-SIMT local buffers are Python lists.  PTODSL pto.store does
       // not accept a list as a vector destination, so extract each lane and
       // assign it directly.
