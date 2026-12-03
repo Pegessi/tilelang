@@ -290,7 +290,8 @@ private:
     }
     if (const auto *seq = b.as<SeqStmtNode>()) {
       for (const Stmt &s : seq->seq) {
-        if (const auto *store = s.as<BufferStoreNode>()) {
+        Stmt inner = StripAttr(s);
+        if (const auto *store = inner.as<BufferStoreNode>()) {
           return get(store);
         }
       }
@@ -453,7 +454,7 @@ private:
     }
     if (const auto *s = b.as<SeqStmtNode>()) {
       for (const Stmt &st : s->seq) {
-        if (!st.as<BufferStoreNode>()) {
+        if (!StripAttr(st).as<BufferStoreNode>()) {
           return false;
         }
       }
@@ -470,7 +471,8 @@ private:
     if (const auto *s = b.as<SeqStmtNode>()) {
       Array<Stmt> lowered;
       for (const Stmt &st : s->seq) {
-        lowered.push_back(LowerBufferStore(st.as<BufferStoreNode>(), dtype));
+        Stmt inner = StripAttr(st);
+        lowered.push_back(LowerBufferStore(inner.as<BufferStoreNode>(), dtype));
       }
       return MakeSeq(lowered);
     }
@@ -486,7 +488,8 @@ private:
     }
     if (const auto *s = b.as<SeqStmtNode>()) {
       for (const Stmt &st : s->seq) {
-        if (const auto *bs = st.as<BufferStoreNode>()) {
+        Stmt inner = StripAttr(st);
+        if (const auto *bs = inner.as<BufferStoreNode>()) {
           return bs->buffer->dtype;
         }
       }
