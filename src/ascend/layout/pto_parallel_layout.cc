@@ -302,6 +302,10 @@ Fragment InferPtoParallelLayout(const For &root, const Range &lane_bounds) {
   // extents.
   std::vector<int64_t> extents;
   for (const auto &iv : loop_vars) {
+    TVM_FFI_CHECK(iv->var.dtype() == DataType::Int(32), ValueError)
+        << "[PTO layout inference] requires int32 T.Parallel loop variables, "
+           "got "
+        << iv->var.dtype() << " for loop `" << iv->var->name_hint << "`";
     const int64_t *ext = as_const_int(iv->dom->extent);
     ICHECK(ext != nullptr)
         << "[PTO layout inference] requires compile-time constant loop "
