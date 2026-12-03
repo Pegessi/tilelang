@@ -59,6 +59,16 @@ public:
   AscendFractalKind Kind() const {
     return static_cast<AscendFractalKind>(kind_);
   }
+  bool IsEqual(const LayoutNode *other, bool skip_index = false) const final {
+    if (other == nullptr || !other->IsInstance<AscendFractalLayoutNode>()) {
+      return false;
+    }
+    const auto *rhs = static_cast<const AscendFractalLayoutNode *>(other);
+    if (rhs->Kind() != Kind()) {
+      return false;
+    }
+    return LayoutNode::IsEqual(other, skip_index);
+  }
   Layout Expand(const Array<PrimExpr> &leading_shape) const final;
 
   static void RegisterReflection() {

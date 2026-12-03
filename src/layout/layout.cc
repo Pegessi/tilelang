@@ -1756,6 +1756,13 @@ std::string FragmentNode::DebugOutput() const {
 }
 
 bool LayoutNode::IsEqual(const LayoutNode *other, bool skip_index) const {
+  if (other == nullptr) {
+    return false;
+  }
+  if (this->type_index() != other->type_index() &&
+      this->type_index() == LayoutNode::RuntimeTypeIndex()) {
+    return other->IsEqual(this, skip_index);
+  }
   bool ret = StructuralEqual()(this->InputShape(), other->InputShape());
   ret &= StructuralEqual()(this->OutputShape(), other->OutputShape());
   if (!ret) {
