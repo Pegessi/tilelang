@@ -385,3 +385,37 @@ def test_equivalent_lexical_epoch_serializes_counter_ring():
         assert sorted(int(event.args[1]) for event in released) == sorted(int(event.args[1]) for event in acquired)
     root = next(block for block in nodes(after, tirx.SBlock) if block.name_hint == "tilelang_root")
     assert int(root.annotations["tl.buffer_versions_map"][ub.data]) == 2
+
+
+def test_manual_multi_buffer_war_distance_scales_by_loop_step():
+    a = tirx.decl_buffer((16, 64), "float32", name="A")
+    c = tirx.decl_buffer((16, 64), "float32", name="C")
+    ub = tirx.decl_buffer((2, 64), "float32", name="ub", scope="shared.dyn")
+    k = tirx.Var("k", "int32")
+
+    # Case A: k = 0, 2, 4, ... always hits ub[k % 2] == ub[0], so true WAR distance is 1.
+    same_slot_body = seq(
+        unit(copy(a, ub, src_indices=[k, 0], src_shape=[1, 64], dst_indices=[k % 2, 0], dst_shape=[1, 64]), core=1),
+        unit(copy(ub, c, src_indices=[k % 2, 0], src_shape=[1, 64], dst_indices=[k, 0], dst_shape=[1, 64]), core=1),
+    )
+    same_slot_loop = tirx.For(k, 0, 16, tirx.ForKind.SERIAL, same_slot_body, step=2)
+    after_same_slot = transform.InsertSync()(
+        kernel(unit(same_slot_loop, core=None), buffers=[ub], params=[a, c], annotations={"tl.manual_multi_buffer": {ub.data: 2}})
+    )
+    same_slot_flags = _events(after_same_slot, "set", "MTE3_MTE2")
+    assert same_slot_flags and all(isinstance(e.args[1], tirx.IntImm) for e in same_slot_flags)
+    assert len({int(e.args[1]) for e in same_slot_flags}) == 1
+
+    # Case B: k = 0, 2, 4, ... with guard (k % 2 == 0) and slot (k // 2) % 2 alternates slots
+    # at physical step distance 2 (k_c == k_p + 4), which must still emit a 2-slot WAR ring.
+    alt_slot = tirx.floordiv(k, 2) % 2
+    alt_body = seq(
+        unit(copy(a, ub, src_indices=[k, 0], src_shape=[1, 64], dst_indices=[alt_slot, 0], dst_shape=[1, 64]), core=1, guard=k % 2 == 0),
+        unit(copy(ub, c, src_indices=[alt_slot, 0], src_shape=[1, 64], dst_indices=[k, 0], dst_shape=[1, 64]), core=1, guard=k % 2 == 0),
+    )
+    alt_loop = tirx.For(k, 0, 16, tirx.ForKind.SERIAL, alt_body, step=2)
+    after_alt = transform.InsertSync()(
+        kernel(unit(alt_loop, core=None), buffers=[ub], params=[a, c], annotations={"tl.manual_multi_buffer": {ub.data: 2}})
+    )
+    seeded_alt = {int(e.args[1]) for e in _events(after_alt, "set", "MTE3_MTE2") if isinstance(e.args[1], tirx.IntImm)}
+    assert len(seeded_alt) == 2

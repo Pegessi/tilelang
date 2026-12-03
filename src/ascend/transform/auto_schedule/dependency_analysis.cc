@@ -209,7 +209,14 @@ bool RegionsMayConflict(const ConstrSet &a_ctx, const BufferRegion &a_region,
       b_local_ctx = b_local_ctx.RenameFrom("_c", b_sub, iteration);
       PrimExpr p = Substitute(iteration, a_sub);
       PrimExpr c = Substitute(iteration, b_sub);
-      loop_ctx.AddConstr(c == p + IntImm(iteration.dtype(), offset));
+      PrimExpr step = loop->control->step.has_value()
+                          ? Substitute(loop->control->step.value(), a_sub)
+                          : IntImm(iteration.dtype(), 1);
+      if (loop->control->step.has_value()) {
+        PrimExpr min_p = Substitute(loop->control->min, a_sub);
+        loop_ctx.AddConstr(floormod(p - min_p, step) == 0);
+      }
+      loop_ctx.AddConstr(c == p + IntImm(iteration.dtype(), offset) * step);
     }
   }
   loop_ctx.Merge(a_local_ctx).Merge(b_local_ctx).Populate(ana);
