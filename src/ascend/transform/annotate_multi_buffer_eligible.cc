@@ -358,10 +358,42 @@ private:
       HandleAccessPtrCall(op);
       return;
     }
+    if (op->op.same_as(builtin::tvm_access_ptr())) {
+      HandleTvmAccessPtrCall(op);
+      return;
+    }
     for (const auto &arg : op->args) {
       VisitExpr(arg);
       if (IsTerminal(result_))
         return;
+    }
+  }
+
+  // tirx.tvm_access_ptr(ptype, data_var, offset, extent, rw_mask)
+  //   rw_mask: bit 0 = read, bit 1 = write.
+  void HandleTvmAccessPtrCall(const CallNode *op) {
+    if (op->args.size() < 5) {
+      for (const auto &arg : op->args) {
+        VisitExpr(arg);
+        if (IsTerminal(result_))
+          return;
+      }
+      return;
+    }
+    VisitExpr(op->args[2]);
+    if (IsTerminal(result_))
+      return;
+    VisitExpr(op->args[3]);
+    if (IsTerminal(result_))
+      return;
+    const auto *data_var = op->args[1].as<VarNode>();
+    if (data_var != nullptr && target_storage_.get() == data_var) {
+      const auto *mask = op->args[4].as<IntImmNode>();
+      if (mask == nullptr || (mask->value & 1) != 0) {
+        result_ = AccessOrder::kReadFirst;
+      } else if ((mask->value & 2) != 0) {
+        result_ = AccessOrder::kWriteFirst;
+      }
     }
   }
 
