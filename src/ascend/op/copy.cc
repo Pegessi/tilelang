@@ -624,6 +624,12 @@ Stmt LowerDMACopy(const AscendCopyNode &op, const LowerArgs &T,
     PrimExpr d_value = needs_transpose ? valid_n_rows : physical_inner_elems;
     if (has_dst_layout && dst_layout.kind == AscendFractalKind::kSF &&
         op.src->dtype.bits() == 8 && op.dst->dtype.bits() == 8) {
+      TVM_FFI_CHECK(op.transpose == 0, ValueError)
+          << "Ascend GM->L1 copy into an 8-bit SF_K buffer (" << op.dst->name
+          << ") does not support transpose=True because SF_K packs pairs of "
+             "adjacent K scales into uint16 words; store scales as (MN, K_sf) "
+             "uint8 without transpose or as pair-packed (K_sf // 2, MN) "
+             "uint16.";
       physical_dtype = "uint16_t";
       n_value = n_value / I(2);
     }
