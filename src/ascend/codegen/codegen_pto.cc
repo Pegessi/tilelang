@@ -2036,8 +2036,16 @@ bool CodeGenTileLangPTO::EmitSimdMergingCall_(const CallNode *op,
   ICHECK_GT(result_dtype.lanes(), 1)
       << "PTO MODE_MERGING destination must be vector-typed, got "
       << result_dtype;
+  DataType result_elem = result_dtype.element_of();
+  int result_bits = result_elem.bits();
+  if (result_bits < 8) {
+    result_bits = 8;
+  }
   std::string dst_ref = GetMutableVectorRef(op->args[0], intrinsic_name);
-  std::string mask = PrintExpr_(op->args[mask_idx]);
+  std::string raw_mask =
+      RemoveOutermostParentheses(PrintExpr_(op->args[mask_idx]));
+  std::string mask = "pto.pbitcast(" + raw_mask + ", pto.mask_type(\"b" +
+                     std::to_string(result_bits) + "\"))";
   std::string result;
 
   if (is_rmw) {
@@ -2071,12 +2079,7 @@ bool CodeGenTileLangPTO::EmitSimdMergingCall_(const CallNode *op,
                             << " did not produce a vector result";
   }
 
-  DataType result_elem = result_dtype.element_of();
-  int result_bits = result_elem.bits();
-  if (result_bits < 8) {
-    result_bits = 8;
-  }
-  const std::string input_mask = mask;
+  const std::string input_mask = raw_mask;
   // Reduction predicates select source lanes. Their results occupy a fixed
   // low-lane layout, so merge those result lanes rather than the source mask.
   if (op->op.same_as(tl::simd_vcadd())) {
@@ -6401,8 +6404,11 @@ void CodeGenTileLangPTO::VisitExpr_(const CallNode *op,
              "precision=\"ftz_true\" or \"exact\"";
       if (prec == SfuPrecision::kExact) {
         ValidateVecMode_(op, 3);
+        std::string mask = "pto.pbitcast(" +
+                           RemoveOutermostParentheses(PrintExpr_(op->args[2])) +
+                           ", pto.mask_type(\"b32\"))";
         os << "tl.vdiv_precise_f32(" << PrintExpr_(op->args[0]) << ", "
-           << PrintExpr_(op->args[1]) << ", " << PrintExpr_(op->args[2]) << ")";
+           << PrintExpr_(op->args[1]) << ", " << mask << ")";
         return;
       }
     }
@@ -6430,8 +6436,15 @@ void CodeGenTileLangPTO::VisitExpr_(const CallNode *op,
     else
       name = "vshr";
     ValidateVecMode_(op, 3);
+    int input_bits = op->args[0].dtype().element_of().bits();
+    if (input_bits < 8) {
+      input_bits = 8;
+    }
+    std::string mask =
+        "pto.pbitcast(" + RemoveOutermostParentheses(PrintExpr_(op->args[2])) +
+        ", pto.mask_type(\"b" + std::to_string(input_bits) + "\"))";
     os << "pto." << name << "(" << PrintExpr_(op->args[0]) << ", "
-       << PrintExpr_(op->args[1]) << ", " << PrintExpr_(op->args[2]) << ")";
+       << PrintExpr_(op->args[1]) << ", " << mask << ")";
     return;
   }
 
@@ -6617,7 +6630,13 @@ void CodeGenTileLangPTO::VisitExpr_(const CallNode *op,
     std::string scalar = WrapTypedConst(
         RemoveOutermostParentheses(PrintExpr_(PeelScalarCasts(op->args[1]))),
         result_dtype, IsImmediateScalar(op->args[1]));
-    std::string mask = PrintExpr_(op->args[2]);
+    int elem_bits = result_dtype.element_of().bits();
+    if (elem_bits < 8) {
+      elem_bits = 8;
+    }
+    std::string mask =
+        "pto.pbitcast(" + RemoveOutermostParentheses(PrintExpr_(op->args[2])) +
+        ", pto.mask_type(\"b" + std::to_string(elem_bits) + "\"))";
     os << "pto." << name << "(" << src << ", " << scalar << ", " << mask << ")";
     return;
   }
