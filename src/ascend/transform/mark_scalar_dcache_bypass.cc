@@ -127,9 +127,15 @@ private:
         ShouldBypass(op->buffer)) {
       ICHECK(!op->predicate.defined())
           << "ScalarDcacheBypass: predicated buffer load not implemented";
+      Array<PrimExpr> indices;
+      indices.reserve(op->indices.size());
+      for (const PrimExpr &index : op->indices) {
+        indices.push_back(VisitExpr(index));
+      }
+      BufferLoad load(op->buffer, std::move(indices), op->predicate, op->span);
       // Replace with: ascend_read_gm_bypass_dcache(address_of(BufferLoad))
       return Call(op->dtype, ascend_read_gm_bypass_dcache(),
-                  {MakeAddressOf(GetRef<PrimExpr>(op))});
+                  {MakeAddressOf(std::move(load))});
     }
     return StmtExprMutator::VisitExpr_(op);
   }
@@ -141,11 +147,16 @@ private:
           << "ScalarDcacheBypass: predicated buffer store not implemented";
       ICHECK(op->value.dtype().is_scalar())
           << "ScalarDcacheBypass: vector-valued buffer store not implemented";
+      Array<PrimExpr> indices;
+      indices.reserve(op->indices.size());
+      for (const PrimExpr &index : op->indices) {
+        indices.push_back(VisitExpr(index));
+      }
       // Replace with:
       //   Evaluate(ascend_write_gm_bypass_dcache(address_of(BufferLoad),
       //                                           value))
-      auto addr =
-          MakeAddressOf(BufferLoad(op->buffer, op->indices, op->predicate));
+      auto addr = MakeAddressOf(
+          BufferLoad(op->buffer, std::move(indices), op->predicate));
       auto call = Call(DataType::Void(), ascend_write_gm_bypass_dcache(),
                        {addr, VisitExpr(op->value)});
       return Evaluate(call);

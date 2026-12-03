@@ -40,3 +40,26 @@ def test_vf_memory_operations_keep_their_own_access_path(kind):
     before = tvm.IRModule({"main": tirx.PrimFunc([buffer.data], tirx.SBlock([], [], [], kind, body))})
     after = transform.MarkScalarDcacheBypass()(before)
     tvm.ir.assert_structural_equal(after, before)
+
+
+def test_nested_writable_gm_reads_in_load_and_store_indices_bypass_dcache():
+    idx_buf = tirx.decl_buffer((64,), "int32", name="idx_buf")
+    val_buf = tirx.decl_buffer((64,), "float32", name="val_buf")
+    local = tirx.decl_buffer((64,), "float32", name="local", scope="shared.dyn")
+    body = tirx.SeqStmt(
+        [
+            tirx.BufferStore(idx_buf, 1, [0]),
+            tirx.BufferStore(local, val_buf[idx_buf[0]], [0]),
+            tirx.BufferStore(val_buf, local[0], [idx_buf[0]]),
+        ]
+    )
+    before = tvm.IRModule({"main": tirx.PrimFunc([idx_buf.data, val_buf.data], body)})
+    after = transform.MarkScalarDcacheBypass()(before)
+
+    reads = calls(after, "tl.ascend_read_gm_bypass_dcache")
+    writes = calls(after, "tl.ascend_write_gm_bypass_dcache")
+    assert len(reads) == 3
+    assert len(writes) == 2
+    read_buffers = [call.args[0].args[0].buffer for call in reads]
+    assert sum(buf.same_as(idx_buf) for buf in read_buffers) == 2
+    assert sum(buf.same_as(val_buf) for buf in read_buffers) == 1
