@@ -7695,6 +7695,36 @@ void CodeGenTileLangPTO::VisitExpr_(const RampNode *op,
 void CodeGenTileLangPTO::VisitExpr_(const BroadcastNode *op,
                                     std::ostream &os) { // NOLINT(*)
   DataType elem_dtype = op->value.dtype();
+  bool contains_rng_draw = false;
+  tirx::PostOrderVisit(op->value, [&](const ObjectRef &node) {
+    const auto *call = node.as<CallNode>();
+    if (call != nullptr && (call->op.same_as(tl::rng_rand()) ||
+                            call->op.same_as(tl::rng_rand_float()))) {
+      contains_rng_draw = true;
+    }
+  });
+  if (contains_rng_draw) {
+    const int lanes = op->dtype.lanes();
+    ICHECK_GT(lanes, 1);
+    std::vector<std::string> lane_vars;
+    lane_vars.reserve(lanes);
+    for (int lane = 0; lane < lanes; ++lane) {
+      std::string tmp = name_supply_->FreshName("_tl_rng_value");
+      std::string lane_val = RemoveOutermostParentheses(PrintExpr_(op->value));
+      PrintIndent();
+      stream << tmp << " = " << lane_val << "\n";
+      lane_vars.push_back(std::move(tmp));
+    }
+    os << "tl.vector_from_list(" << DataTypeName(elem_dtype) << ", (";
+    for (size_t i = 0; i < lane_vars.size(); ++i) {
+      if (i != 0) {
+        os << ", ";
+      }
+      os << lane_vars[i];
+    }
+    os << "))";
+    return;
+  }
   ICHECK(elem_dtype.is_float16() || IsFloat32(elem_dtype) ||
          elem_dtype.is_bfloat16())
       << "PTO vector broadcast currently supports f16, f32, and bf16 only, got "
@@ -9018,8 +9048,9 @@ bool CodeGenTileLangPTO::TryEmitRngBroadcastStore(const BufferStoreNode *op,
   // Each lane must evaluate the complete scalar expression independently so
   // that every RNG call advances the stream. Reusing one evaluated value for
   // both stores would incorrectly duplicate the same random output.
-  ICHECK_EQ(broadcast->dtype.lanes(), 2)
-      << "PTO RNG broadcast store currently supports exactly 2 lanes, got "
+  const int64_t lanes = broadcast->dtype.lanes();
+  ICHECK_GT(lanes, 1)
+      << "PTO RNG broadcast store expects a vector BroadcastNode, got "
       << broadcast->dtype;
 
   PrimExpr base_index = index;
@@ -9029,7 +9060,7 @@ bool CodeGenTileLangPTO::TryEmitRngBroadcastStore(const BufferStoreNode *op,
   }
 
   arith::Analyzer analyzer;
-  for (int64_t lane = 0; lane < 2; ++lane) {
+  for (int64_t lane = 0; lane < lanes; ++lane) {
     std::string tmp = name_supply_->FreshName("_tl_rng_value");
     std::string value =
         RemoveOutermostParentheses(PrintExpr_(broadcast->value));
