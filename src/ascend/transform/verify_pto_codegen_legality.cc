@@ -380,7 +380,35 @@ private:
     ScalarFacts facts;
     if (const auto *node = value.as<CastNode>()) {
       ScalarFacts c = child(node->value);
-      facts.origin_safe = scalar_root && c.origin_safe;
+      bool cast_interval_safe = true;
+      DataType from = node->value.dtype();
+      DataType to = node->dtype;
+      if (scalar_root && c.origin_safe && (from.is_int() || from.is_uint()) &&
+          (to.is_int() || to.is_uint())) {
+        bool lossless =
+            from == to ||
+            (from.is_uint() && to.is_uint() && to.bits() >= from.bits()) ||
+            (from.is_int() && to.is_int() && to.bits() >= from.bits()) ||
+            (from.is_uint() && to.is_int() && to.bits() > from.bits());
+        if (!lossless) {
+          if (from.bits() > 64 || to.bits() > 64) {
+            cast_interval_safe = false;
+          } else {
+            auto bound = analyzer_.const_int_bound(node->value);
+            __int128 lo = to.is_uint()
+                              ? 0
+                              : -(static_cast<__int128>(1) << (to.bits() - 1));
+            __int128 hi = (static_cast<__int128>(1)
+                           << (to.bits() - (to.is_int() ? 1 : 0))) -
+                          1;
+            cast_interval_safe =
+                bound->min_value != arith::ConstIntBoundNode::kNegInf &&
+                bound->max_value != arith::ConstIntBoundNode::kPosInf &&
+                bound->min_value >= lo && bound->max_value <= hi;
+          }
+        }
+      }
+      facts.origin_safe = scalar_root && c.origin_safe && cast_interval_safe;
       facts.needs_generic_visit = c.needs_generic_visit;
       facts.has_shared_node = c.has_shared_node;
     } else if (const auto *node = value.as<AddNode>()) {
