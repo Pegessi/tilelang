@@ -436,9 +436,10 @@ MemoryAccess AnalyzeBufferAccess(const Buffer &buffer,
 
   // start_indices: bind lane = 0.
   Array<PrimExpr> start_indices;
+  PrimExpr zero_lane = make_zero(mapping.lane_var.dtype());
   for (const auto &idx : indices_after_inverse) {
     start_indices.push_back(analyzer->Simplify(
-        SubstituteVar(idx, mapping.lane_var.get(), make_zero(idx.dtype()))));
+        SubstituteVar(idx, mapping.lane_var.get(), zero_lane)));
   }
   access.start_indices = start_indices;
 
@@ -507,9 +508,8 @@ MemoryAccess AnalyzeBufferAccess(const Buffer &buffer,
   // program point (version/outer-coordinate indices may stay). Proven
   // over the full lane range with the same bound analyzer.
   {
-    PrimExpr at_zero =
-        proof.Simplify(SubstituteVar(access.data_offset, mapping.lane_var.get(),
-                                     make_zero(access.data_offset.dtype())));
+    PrimExpr at_zero = proof.Simplify(
+        SubstituteVar(access.data_offset, mapping.lane_var.get(), zero_lane));
     if (proof.CanProveEqual(access.data_offset, at_zero)) {
       access.pattern = AccessPattern::kLaneUniform;
       return access;
