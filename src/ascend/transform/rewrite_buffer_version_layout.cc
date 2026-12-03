@@ -187,13 +187,21 @@ public:
       ICHECK_EQ(kVersionAlignmentBits % elem_bits, 0)
           << "32-byte version alignment cannot be represented in "
           << owner->dtype << " elements";
-      PrimExpr slot_elems = make_const(index_dtype, 1);
-      for (size_t i = 1; i < owner->shape.size(); ++i) {
-        PrimExpr axis = owner->shape[i];
-        if (axis.dtype() != index_dtype) {
-          axis = cast(index_dtype, axis);
+      PrimExpr slot_elems;
+      if (!owner->strides.empty()) {
+        slot_elems = owner->strides[0];
+        if (slot_elems.dtype() != index_dtype) {
+          slot_elems = cast(index_dtype, slot_elems);
         }
-        slot_elems = slot_elems * axis;
+      } else {
+        slot_elems = make_const(index_dtype, 1);
+        for (size_t i = 1; i < owner->shape.size(); ++i) {
+          PrimExpr axis = owner->shape[i];
+          if (axis.dtype() != index_dtype) {
+            axis = cast(index_dtype, axis);
+          }
+          slot_elems = slot_elems * axis;
+        }
       }
       slot_elems = layout_analyzer.Simplify(slot_elems);
       PrimExpr compact_slot_bits =
