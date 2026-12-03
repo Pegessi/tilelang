@@ -61,11 +61,63 @@ try:
         pto_text = kernels[0].compile().mlir_text()
     else:
         from ptodsl import pto
+        from ptoas.mlir.ir import Attribute, Context, InsertionPoint, Location, Module, StringAttr
 
-        merge_jit_modules = getattr(pto, "merge_jit_modules", None)
-        if not callable(merge_jit_modules):
-            raise RuntimeError("PTO multi-kernel JIT requires ptodsl.pto.merge_jit_modules from ptoas-vmi 0.1.4 or newer")
-        pto_text = str(merge_jit_modules(*kernels))
+        compiled_mods = [kernel.compile().mlir_module() for kernel in kernels]
+        all_partitioned = all(all(op.operation.name == "builtin.module" for op in mod.body.operations) for mod in compiled_mods)
+        if all_partitioned:
+            merge_jit_modules = getattr(pto, "merge_jit_modules", None)
+            if not callable(merge_jit_modules):
+                raise RuntimeError("PTO multi-kernel JIT requires ptodsl.pto.merge_jit_modules from ptoas-vmi 0.1.4 or newer")
+            pto_text = str(merge_jit_modules(*kernels))
+        else:
+
+            def _partition_flat_cv_submodules(flat_text: str, ctx: Context) -> list[Module]:
+                submodules: list[Module] = []
+                for role in ("cube", "vector"):
+                    sub = Module.parse(flat_text, ctx)
+                    sub.operation.attributes["pto.backend"] = StringAttr.get("vpto", ctx)
+                    sub.operation.attributes["pto.kernel_kind"] = Attribute.parse(f"#pto.kernel_kind<{role}>", ctx)
+                    keep_section = f"pto.section.{role}"
+                    drop_section = "pto.section.vector" if role == "cube" else "pto.section.cube"
+                    has_role = False
+                    for fn in list(sub.body.operations):
+                        if fn.operation.name != "func.func" or "pto.entry" not in fn.operation.attributes:
+                            continue
+                        fn.operation.attributes["pto.kernel_kind"] = Attribute.parse(f"#pto.kernel_kind<{role}>", ctx)
+                        entry_block = fn.operation.regions[0].blocks[0]
+                        for op in list(entry_block.operations):
+                            if op.operation.name == drop_section:
+                                op.operation.erase()
+                            elif op.operation.name == keep_section:
+                                has_role = True
+                                sec_block = op.operation.regions[0].blocks[0]
+                                for inner in list(sec_block.operations):
+                                    if inner.operation.name in ("pto.yield", "scf.yield"):
+                                        continue
+                                    inner.operation.move_before(op.operation)
+                                op.operation.erase()
+                    if has_role:
+                        submodules.append(sub)
+                return submodules
+
+            ctx = compiled_mods[0].context
+            with ctx, Location.unknown():
+                merged = Module.create()
+                merged.operation.attributes["pto.target_arch"] = StringAttr.get("a5", ctx)
+                for mod in compiled_mods:
+                    mod_text = str(mod)
+                    if all(op.operation.name == "builtin.module" for op in mod.body.operations):
+                        parsed = Module.parse(mod_text, ctx)
+                        with InsertionPoint(merged.body):
+                            for op in parsed.body.operations:
+                                op.operation.clone()
+                    else:
+                        for sub in _partition_flat_cv_submodules(mod_text, ctx):
+                            with InsertionPoint(merged.body):
+                                sub.operation.clone()
+                merged.operation.verify()
+                pto_text = str(merged)
     out_path.write_text(pto_text, encoding="utf-8")
 except Exception:
     traceback.print_exc()
