@@ -137,6 +137,27 @@ def scalar_binary_fp8(op, lhs, rhs, dtype):
     return fp8_byte_load(out_local, 0, dtype)
 
 
+def scalar_compare_fp8(op, lhs, rhs, dtype):
+    """Compare two byte-carried scalar FP8 values in IEEE float32."""
+    if op not in {"==", "!=", "<", "<=", ">", ">="}:
+        raise ValueError(f"unsupported FP8 comparison operation: {op}")
+    a_local = pto.alloc_buffer((2,), dtype)
+    b_local = pto.alloc_buffer((2,), dtype)
+    for index in range(2):
+        fp8_byte_store(lhs, a_local, index, dtype)
+        fp8_byte_store(rhs, b_local, index, dtype)
+    a = _vector_lane(pto.cast(pto.load(a_local, 0, contiguous=2), pto.f32, rounding="r", saturation="nosat"), 0)
+    b = _vector_lane(pto.cast(pto.load(b_local, 0, contiguous=2), pto.f32, rounding="r", saturation="nosat"), 0)
+    return {
+        "==": lambda: a == b,
+        "!=": lambda: a != b,
+        "<": lambda: a < b,
+        "<=": lambda: a <= b,
+        ">": lambda: a > b,
+        ">=": lambda: a >= b,
+    }[op]()
+
+
 def scalar_div(lhs, rhs):
     return lhs / rhs
 

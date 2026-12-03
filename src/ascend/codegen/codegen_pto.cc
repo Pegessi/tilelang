@@ -7633,22 +7633,31 @@ void CodeGenTileLangPTO::PrintBinaryExpr_(const std::string &opstr,
     bool rhs_fp8 = tl::IsAscendVectorizableFP8(rhs_dtype);
     bool result_fp8 = tl::IsAscendVectorizableFP8(dtype);
     if (inside_simtvf_body_ && (lhs_fp8 || rhs_fp8 || result_fp8)) {
-      bool supported_op = opstr == "+" || opstr == "-" || opstr == "*";
+      bool supported_arith_op = opstr == "+" || opstr == "-" || opstr == "*";
+      bool supported_cmp_op = opstr == "==" || opstr == "!=" || opstr == "<" ||
+                              opstr == "<=" || opstr == ">" || opstr == ">=";
       bool has_immediate = lhs.as<IntImmNode>() != nullptr ||
                            lhs.as<FloatImmNode>() != nullptr ||
                            rhs.as<IntImmNode>() != nullptr ||
                            rhs.as<FloatImmNode>() != nullptr;
-      if (supported_op && lhs_fp8 && rhs_fp8 && lhs_dtype == rhs_dtype &&
+      if (supported_arith_op && lhs_fp8 && rhs_fp8 && lhs_dtype == rhs_dtype &&
           result_fp8 && !has_immediate) {
         os << "tl.scalar_binary_fp8('" << opstr << "', " << PrintExpr_(lhs)
            << ", " << PrintExpr_(rhs) << ", " << FP8TypeName(dtype) << ")";
         return;
       }
+      if (supported_cmp_op && lhs_fp8 && rhs_fp8 && lhs_dtype == rhs_dtype &&
+          dtype.is_bool() && !has_immediate) {
+        os << "tl.scalar_compare_fp8('" << opstr << "', " << PrintExpr_(lhs)
+           << ", " << PrintExpr_(rhs) << ", " << FP8TypeName(lhs_dtype) << ")";
+        return;
+      }
       LOG(FATAL) << "Unsupported PTO SIMT scalar FP8 binary op '" << opstr
                  << "' with lhs dtype " << lhs_dtype << ", rhs dtype "
                  << rhs_dtype << ", and result dtype " << dtype
-                 << "; only +, -, and * between non-immediate operands of "
-                    "the same FP8 dtype are currently supported";
+                 << "; only +, -, *, and relational comparisons between "
+                    "non-immediate operands of the same FP8 dtype are "
+                    "currently supported";
     }
     CodeGenTileLangPY::PrintBinaryExpr_(opstr, dtype, lhs, rhs, os);
     return;
