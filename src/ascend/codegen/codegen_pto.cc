@@ -5836,19 +5836,45 @@ void CodeGenTileLangPTO::VisitExpr_(const CallNode *op,
   const bool is_shift_right = op->op.same_as(builtin::shift_right());
   if (is_shift_left || is_shift_right) {
     const char *shift_name = is_shift_left ? "shift_left" : "shift_right";
+    PrimExpr shift_arg = arith::Analyzer().Simplify(op->args[1]);
+    while (true) {
+      if (const auto *var = shift_arg.as<VarNode>()) {
+        auto it = value_defs_.find(var);
+        if (it != value_defs_.end()) {
+          shift_arg = arith::Analyzer().Simplify(it->second);
+          continue;
+        }
+      }
+      if (const auto *bcast = shift_arg.as<BroadcastNode>()) {
+        shift_arg = arith::Analyzer().Simplify(bcast->value);
+        continue;
+      }
+      if (const auto *cast = shift_arg.as<CastNode>()) {
+        if ((cast->dtype.element_of().is_int() ||
+             cast->dtype.element_of().is_uint()) &&
+            (cast->value.dtype().element_of().is_int() ||
+             cast->value.dtype().element_of().is_uint())) {
+          shift_arg = arith::Analyzer().Simplify(cast->value);
+          continue;
+        }
+      }
+      break;
+    }
     int64_t shift = 0;
-    ICHECK(TryGetConstInt(op->args[1], &shift) && shift >= 0)
-        << "PTO codegen only supports constant non-negative " << shift_name;
+    ICHECK(TryGetConstInt(shift_arg, &shift) && shift >= 0)
+        << "PTO codegen only supports constant non-negative " << shift_name
+        << ", got " << op->args[1];
     DataType dtype = op->args[0].dtype();
-    ICHECK(dtype.is_scalar() && (dtype.is_int() || dtype.is_uint()))
-        << "PTO " << shift_name << " expects a scalar integer operand, got "
-        << dtype;
-    ICHECK_LT(shift, dtype.bits())
+    DataType elem_dtype = dtype.element_of();
+    ICHECK((dtype.is_scalar() || inside_simtvf_body_) &&
+           (elem_dtype.is_int() || elem_dtype.is_uint()))
+        << "PTO " << shift_name << " expects an integer operand, got " << dtype;
+    ICHECK_LT(shift, elem_dtype.bits())
         << "PTO " << shift_name << " amount " << shift
-        << " must be smaller than operand bit width " << dtype.bits();
+        << " must be smaller than operand bit width " << elem_dtype.bits();
 
     PrintBinaryExpr_(is_shift_left ? "<<" : ">>", op->dtype, op->args[0],
-                     IntImm(op->args[1].dtype(), shift), os);
+                     IntImm(shift_arg.dtype(), shift), os);
     return;
   }
 
@@ -7665,7 +7691,12 @@ void CodeGenTileLangPTO::PrintBinaryExpr_(const std::string &opstr,
        << PrintExpr_(rhs) << ")";
     return;
   }
-  if (opstr != "+" && opstr != "-" && opstr != "*") {
+  const bool is_int_vec_bitwise_or_shift =
+      (dtype.element_of().is_int() || dtype.element_of().is_uint()) &&
+      (opstr == "&" || opstr == "|" || opstr == "^" || opstr == "<<" ||
+       opstr == ">>");
+  if (opstr != "+" && opstr != "-" && opstr != "*" &&
+      !is_int_vec_bitwise_or_shift) {
     LOG(FATAL) << "Unsupported PTO SIMT vector binary op: " << opstr;
   }
   if (tl::IsAscendVectorizableFP8(dtype)) {
