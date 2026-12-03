@@ -601,8 +601,10 @@ private:
 
 struct TileLangThreadSyncPlanner : public ConstrVisitor {
   explicit TileLangThreadSyncPlanner(StorageScope sync_scope,
-                                     int warp_size = 32)
-      : sync_scope_(std::move(sync_scope)), warp_size_(warp_size) {
+                                     int warp_size = 32,
+                                     bool allow_partial_sync = true)
+      : sync_scope_(std::move(sync_scope)), warp_size_(warp_size),
+        allow_partial_sync_(allow_partial_sync) {
     scope_.push_back(std::vector<StmtEntry>());
   }
 
@@ -1061,16 +1063,26 @@ struct TileLangThreadSyncPlanner : public ConstrVisitor {
             (condition_prop.depends_on_runtime && !is_block_uniform) ||
             (condition_prop.requires_hoist && !proven_uniform);
 
-        if (!should_hoist && !is_block_uniform &&
-            !IsWarpUniformCondition(branch_condition)) {
-          LOG(FATAL)
-              << "[ThreadSync] Cannot lower a required shared-memory sync "
-                 "inside the "
-              << branch_name
-              << " branch: its participating threads are not warp-uniform. "
-                 "A partial barrier requires every non-exited thread in each "
-                 "participating warp to reach the barrier. Condition: "
-              << branch_condition;
+        if (!should_hoist && !is_block_uniform) {
+          if (!allow_partial_sync_) {
+            LOG(FATAL)
+                << "[ThreadSync] Cannot lower a required shared-memory sync "
+                   "inside the "
+                << branch_name
+                << " branch on Ascend: SimtVF syncthreads requires all "
+                   "threads in the block to participate. Condition: "
+                << branch_condition;
+          }
+          if (!IsWarpUniformCondition(branch_condition)) {
+            LOG(FATAL)
+                << "[ThreadSync] Cannot lower a required shared-memory sync "
+                   "inside the "
+                << branch_name
+                << " branch: its participating threads are not warp-uniform. "
+                   "A partial barrier requires every non-exited thread in each "
+                   "participating warp to reach the barrier. Condition: "
+                << branch_condition;
+          }
         }
         return should_hoist;
       };
@@ -1579,6 +1591,7 @@ private:
   StorageScope sync_scope_;
   // warp size from target
   int warp_size_;
+  bool allow_partial_sync_;
 
   void insert_syncs(const Object *obj) {
     if (syncs_inserted_.count(obj))
@@ -2074,7 +2087,8 @@ PrimFunc AscendThreadSync(PrimFunc func, const std::string &storage_scope) {
             warp_size(warp_size) {}
       Stmt VisitStmt_(const SBlockNode *op) final {
         if (op->name_hint == "SIMT_VF") {
-          TileLangThreadSyncPlanner planner(scope, warp_size);
+          TileLangThreadSyncPlanner planner(scope, warp_size,
+                                            /*allow_partial_sync=*/false);
           for (const auto &[_, buffer] : buf_map) {
             planner.SetBufferDataToBuffer(buffer->data, buffer);
           }
