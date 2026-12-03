@@ -5,15 +5,23 @@ from __future__ import annotations
 import ptodsl._scalar as _scalar
 from ptodsl import pto
 from ptodsl._scalar import _emit_llvm_byte_pointer
+from ptodsl._scalar_adaptation import _to_common_integer_value
 from ptodsl._surface_values import VecValue, unwrap_surface_value, wrap_surface_value, resolve_address_access
 from ptodsl._types import _DType, _restore_integer_signedness, _signless_integer_type
 from ptoas.mlir.dialects import llvm, pto as _pto
-from ptoas.mlir.ir import IntegerType
+from ptoas.mlir.ir import IntegerType, VectorType
 
 
-def _vector_lane(value, index):
+def _vector_lane(value, index, dtype: _DType | None = None):
+    raw_vec = unwrap_surface_value(value)
+    elem_type = VectorType(raw_vec.type).element_type
+    common_vec = _to_common_integer_value(raw_vec)
     raw_index = unwrap_surface_value(pto.const(index, dtype=pto.i32))
-    return wrap_surface_value(llvm.ExtractElementOp(unwrap_surface_value(value), raw_index).res)
+    extracted = llvm.ExtractElementOp(common_vec, raw_index).res
+    target_type = dtype.resolve() if dtype is not None else elem_type
+    if IntegerType.isinstance(target_type):
+        extracted = _restore_integer_signedness(_to_common_integer_value(extracted), target_type)
+    return wrap_surface_value(extracted)
 
 
 def shuffle_vec(dtype: _DType, values: list | tuple, indices: list[int] | tuple[int, ...]):
@@ -24,12 +32,16 @@ def shuffle_vec(dtype: _DType, values: list | tuple, indices: list[int] | tuple[
         lane = index
         for value, size in entries:
             if lane < size:
-                picked.append(_vector_lane(value, lane) if size > 1 else value)
+                picked.append(_vector_lane(value, lane, dtype=dtype) if size > 1 else value)
                 break
             lane -= size
         else:
             raise IndexError(f"shuffle_vec index {index} is outside the concatenated inputs")
     if len(picked) == 1:
+        target_type = dtype.resolve()
+        raw_picked = unwrap_surface_value(picked[0])
+        if IntegerType.isinstance(target_type) and raw_picked.type != target_type:
+            return wrap_surface_value(_restore_integer_signedness(_to_common_integer_value(raw_picked), target_type))
         return picked[0]
     return vector_from_list(dtype, picked)
 
