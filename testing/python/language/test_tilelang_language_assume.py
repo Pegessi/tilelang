@@ -131,5 +131,22 @@ def test_host_evaluable_assume_is_checked_at_runtime():
         jit_kernel(torch.empty(2, device="cuda"))
 
 
+def test_trailing_assume_in_sequence_lowers_cleanly():
+    import tilelang.ascend.language as TA
+
+    N = T.dynamic("N")
+
+    @TA.prim_func
+    def trailing_assume(A: TA.Tensor((N,), TA.float32)):
+        with TA.Kernel(1) as bx:
+            A[bx] = 1.0
+            T.assume(N > 0)
+
+    injected = tilelang.transform.InjectAssumes()(tilelang.tvm.IRModule({"main": trailing_assume}))
+    assert "Assume:" in injected.script()
+    artifact = tilelang.lower(trailing_assume, target="ascend")
+    assert "write_gm_bypass_dcache" in artifact.kernel_source
+
+
 if __name__ == "__main__":
     tilelang.testing.main()

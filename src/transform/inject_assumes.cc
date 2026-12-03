@@ -185,10 +185,16 @@ private:
         groups.back().stmts.push_back(stmt);
       }
     }
+    auto pack_group_body = [](const std::vector<Stmt> &stmts) -> Stmt {
+      if (stmts.empty()) {
+        return Evaluate(0);
+      }
+      return stmts.size() == 1 ? stmts[0] : SeqStmt(stmts);
+    };
     for (size_t i = groups.size(); i--;) {
       auto &g = groups[i];
       if (g.e) {
-        Stmt body = g.stmts.size() == 1 ? g.stmts[0] : SeqStmt(g.stmts);
+        Stmt body = pack_group_body(g.stmts);
         std::stringstream ss;
         ss << "Assume: " << *(g.e);
         StringImm message(ss.str());
@@ -201,8 +207,7 @@ private:
         ICHECK(i == 0) << "only the first group can have no assume";
       }
     }
-    return groups[0].stmts.size() == 1 ? groups[0].stmts[0]
-                                       : SeqStmt(groups[0].stmts);
+    return pack_group_body(groups[0].stmts);
     // return SeqStmt(groups[0].stmts);
   }
 
