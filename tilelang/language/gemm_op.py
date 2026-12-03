@@ -27,7 +27,10 @@ def _legalize_buffer_arg(arg: BufferLikeType | tirx.Var) -> BufferLikeType:
         Union[tirx.Buffer, tirx.Var]: The legalized argument
     """
     if isinstance(arg, tirx.Var) and T.has_let_value(arg):
-        return T.get_let_value(arg).buffer
+        val = T.get_let_value(arg)
+        if isinstance(val, (tirx.Buffer, tirx.BufferLoad, tirx.BufferRegion)):
+            return val
+        return val.buffer
     return arg
 
 

@@ -14,9 +14,12 @@ __all__ = ["gemm", "gemm_blockscaled"]
 
 
 def _legalize_argument(arg):
-    """Convert a let-bound variable to its corresponding buffer."""
+    """Unwrap a let-bound variable while preserving BufferRegion slices."""
     if isinstance(arg, tirx.Var) and T.has_let_value(arg):
-        return T.get_let_value(arg).buffer
+        val = T.get_let_value(arg)
+        if isinstance(val, (tirx.Buffer, tirx.BufferLoad, tirx.BufferRegion)):
+            return val
+        return val.buffer
     return arg
 
 
@@ -95,9 +98,9 @@ def _dialect_gemm_call(A, B, C, transpose_A, transpose_B, policy, clear_accum, a
         return _l0_gemm_call(A_region, B_region, C_region, transpose_A, transpose_B, policy, clear_accum, annotations)
     return _gemm_impl(
         "tl.tileop.gemm",
-        A,
-        B,
-        C,
+        A_region,
+        B_region,
+        C_region,
         transpose_A=transpose_A,
         transpose_B=transpose_B,
         policy=policy,
