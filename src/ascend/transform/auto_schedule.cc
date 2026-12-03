@@ -305,6 +305,7 @@ private:
   MultiBufferOwnerMap multi_buffer_owners_;
   ConflictHintList root_conflict_hints_;
   DependencyCache dependency_cache_;
+  std::vector<std::shared_ptr<IRStructure>> root_nodes_;
   BufferVersionMap selected_buffer_versions_;
 };
 
@@ -643,6 +644,7 @@ schedule candidates.
 */
 void ScheduleBuilder::ScheduleList(
     std::vector<std::shared_ptr<IRStructure>> &children) {
+  root_nodes_ = children;
   multi_buffer_owners_ = CollectMultiBufferOwners(children, storage_groups_);
   dependency_cache_.clear();
   std::vector<std::shared_ptr<IRStructure>> origin_children = children;
@@ -1077,6 +1079,128 @@ void ScheduleBuilder::Z3SchedulePythonLoop(ControlNode *ctrl,
     if (seen_storages.insert(buffer->data).second)
       storage_resources.push_back({buffer->data, buffer});
   });
+
+  auto storage_groups_for_buffer = [&](const Var &storage,
+                                       const Buffer &buffer) {
+    std::string scope;
+    if (IsL1Buffer(buffer)) {
+      scope = "shared.l1";
+    } else if (IsL0CBuffer(buffer)) {
+      scope = "shared.l0c";
+    } else if (IsL0ABuffer(buffer)) {
+      scope = "shared.l0a";
+    } else if (IsL0BBuffer(buffer)) {
+      scope = "shared.l0b";
+    } else if (IsSSBuffer(buffer)) {
+      scope = "shared.ss";
+    } else {
+      scope = "shared";
+    }
+    if (scope == "shared") {
+      if (auto sid = aiv_storages_.Get(storage))
+        scope += ".aiv" + std::to_string(sid.value()->value);
+    }
+    std::vector<int> groups;
+    auto it = scope_to_group.find(scope);
+    if (it == scope_to_group.end()) {
+      return groups;
+    }
+    groups.push_back(it->second);
+    if (scope == "shared" && scope_to_group.count("shared.aiv0")) {
+      groups.push_back(scope_to_group.at("shared.aiv0"));
+      groups.push_back(scope_to_group.at("shared.aiv1"));
+    }
+    return groups;
+  };
+
+  // Deduct on-chip buffers whose lifetimes span across `ctrl` without being
+  // accessed inside `ctrl` (either touched in an enclosing ControlNode or
+  // accessed both before and after `ctrl` in program order).
+  {
+    std::unordered_set<const ControlNode *> ancestors;
+    for (const IRStructure *p = ctrl->GetParent(); p != nullptr;
+         p = p->GetParent()) {
+      if (p->IsControl()) {
+        ancestors.insert(static_cast<const ControlNode *>(p));
+      }
+    }
+    int64_t dfs_clock = 0;
+    int64_t ctrl_enter = -1;
+    int64_t ctrl_exit = -1;
+    struct SpanInfo {
+      Buffer representative;
+      int64_t first_pos{INT64_MAX};
+      int64_t last_pos{-1};
+      bool in_ancestor{false};
+    };
+    std::unordered_map<Var, SpanInfo, ObjectPtrHash, ObjectPtrEqual> spans;
+    std::vector<Var> span_order;
+    auto record_buf = [&](const Buffer &buf, int64_t pos, bool in_anc) {
+      if (!IsAscendOnChipBuffer(buf) || seen_storages.count(buf->data)) {
+        return;
+      }
+      auto [it, inserted] = spans.emplace(buf->data, SpanInfo{buf});
+      if (inserted) {
+        span_order.push_back(buf->data);
+      }
+      it->second.first_pos = std::min(it->second.first_pos, pos);
+      it->second.last_pos = std::max(it->second.last_pos, pos);
+      it->second.in_ancestor |= in_anc;
+    };
+    std::function<void(const IRStructure *, bool)> walk =
+        [&](const IRStructure *node, bool in_anc) {
+          if (!node)
+            return;
+          int64_t enter = dfs_clock++;
+          if (node == ctrl)
+            ctrl_enter = enter;
+          if (node->IsTask()) {
+            for (const auto &r : node->GetReadRegions())
+              record_buf(r->buffer, enter, in_anc);
+            for (const auto &r : node->GetWriteRegions())
+              record_buf(r->buffer, enter, in_anc);
+          } else if (node->IsControl()) {
+            const auto *c = static_cast<const ControlNode *>(node);
+            bool child_in_anc = in_anc || ancestors.count(c) > 0;
+            if (c->task) {
+              for (const auto &r : c->task->GetReadRegions())
+                record_buf(r->buffer, enter, child_in_anc);
+              for (const auto &r : c->task->GetWriteRegions())
+                record_buf(r->buffer, enter, child_in_anc);
+            }
+            for (const auto &ch : c->children)
+              walk(ch.get(), child_in_anc);
+          }
+          int64_t exit_pos = dfs_clock++;
+          if (node == ctrl)
+            ctrl_exit = exit_pos;
+        };
+    for (const auto &root_node : root_nodes_) {
+      walk(root_node.get(), false);
+    }
+    if (ctrl_enter >= 0) {
+      for (const Var &st : span_order) {
+        const SpanInfo &info = spans.at(st);
+        bool live_across = info.in_ancestor || (info.first_pos < ctrl_enter &&
+                                                info.last_pos > ctrl_exit);
+        if (!live_across)
+          continue;
+        int versions = 1;
+        if (auto ov = buffer_version_overrides_.find(st);
+            ov != buffer_version_overrides_.end()) {
+          versions = (*ov).second;
+        } else if (auto sel = selected_buffer_versions_.find(st);
+                   sel != selected_buffer_versions_.end()) {
+          versions = (*sel).second;
+        }
+        int64_t bytes =
+            get_buffer_size(info.representative) * std::max(versions, 1);
+        for (int g : storage_groups_for_buffer(st, info.representative)) {
+          group_capacities[g] -= bytes;
+        }
+      }
+    }
+  }
 
   for (const StorageResource &resource : storage_resources) {
     const Var &storage = resource.storage;
