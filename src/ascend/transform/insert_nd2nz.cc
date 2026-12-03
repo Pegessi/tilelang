@@ -104,10 +104,10 @@ bool IsCanonicalNZLayout(const Layout &layout, const Buffer &buffer) {
 
 class Nd2NzInserter : public arith::IRMutatorWithAnalyzer {
 public:
-  static PrimFunc Rewrite(PrimFunc func) {
+  static PrimFunc Rewrite(PrimFunc func, bool auto_schedule = true) {
     arith::Analyzer analyzer;
     analyzer.z3_prover.SetRLimit(50000);
-    Nd2NzInserter inserter(&analyzer);
+    Nd2NzInserter inserter(&analyzer, auto_schedule);
     inserter.MarkBufferMapShapes(func);
     PrimFuncNode *write_ptr = func.CopyOnWrite();
     write_ptr->body = inserter(std::move(write_ptr->body));
@@ -116,7 +116,8 @@ public:
 
 private:
   using Parent = arith::IRMutatorWithAnalyzer;
-  explicit Nd2NzInserter(arith::Analyzer *analyzer) : Parent(analyzer) {}
+  explicit Nd2NzInserter(arith::Analyzer *analyzer, bool auto_schedule)
+      : Parent(analyzer), auto_schedule_(auto_schedule) {}
 
   Optional<Layout> LayoutFor(const Buffer &buffer) const {
     return ascend::FindLayoutForBuffer(layout_map_, buffer);
@@ -448,8 +449,17 @@ private:
         {src_ptr, scratch_write, rows, cols, analyzer_->Simplify(scratch_pitch),
          StringImm(src_dtype), StringImm(checked_dst_dtype)},
         true);
-    return SeqStmt({scatter, make_post_copy(scratch_read, analyzer_->Simplify(
-                                                              scratch_pitch))});
+    Stmt post_copy =
+        make_post_copy(scratch_read, analyzer_->Simplify(scratch_pitch));
+    if (auto_schedule_) {
+      return SeqStmt({scatter, post_copy});
+    }
+    auto make_barrier = []() {
+      return Evaluate(Call(DataType::Void(), ascend_pipe_barrier(),
+                           {StringImm("PIPE_ALL")}));
+    };
+    return SeqStmt(
+        {make_barrier(), scatter, make_barrier(), post_copy, make_barrier()});
   }
 
   void ValidatePostCopyPointer(const PrimExpr &pointer, int64_t span_bytes,
@@ -587,6 +597,7 @@ private:
   LayoutMap layout_map_;
   std::vector<std::vector<Buffer>> pending_allocs_;
   bool inside_simt_vf_{false};
+  bool auto_schedule_{true};
 };
 
 } // namespace
@@ -594,7 +605,9 @@ private:
 tvm::transform::Pass InsertNd2Nz() {
   auto pass_func = [](PrimFunc func, const IRModule &mod,
                       const PassContext &ctx) {
-    return Nd2NzInserter::Rewrite(std::move(func));
+    bool auto_schedule =
+        ctx->GetConfig<Bool>("tl.enable_auto_schedule", Bool(true)).value();
+    return Nd2NzInserter::Rewrite(std::move(func), auto_schedule);
   };
   return CreatePrimFuncPass(pass_func, 0, "tl.InsertNd2Nz", {});
 }
