@@ -570,6 +570,9 @@ Stmt LowerDMACopy(const AscendCopyNode &op, const LowerArgs &T,
         needs_transpose = !needs_transpose;
         dst_n_value = dst_layout.outer1;
       } else {
+        if (dst_layout.c0_axis != LogicalAxis::kCol) {
+          needs_transpose = !needs_transpose;
+        }
         dst_n_value = dst_layout.outer1 * dst_layout.row_frac;
       }
     } else {
