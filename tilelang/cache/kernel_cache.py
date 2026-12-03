@@ -46,6 +46,7 @@ class KernelCache:
     _instance = None  # For implementing singleton pattern
     _lock = threading.Lock()  # For thread safety
     _memory_cache = {}  # In-memory cache dictionary
+    _postproc_registry: dict[str, tuple[object, str]] = {}
     _staging_cleanup_lock = threading.Lock()
     _last_cleaned_staging_root: str | None = None
     supports_disk_cache: bool = True
@@ -137,6 +138,49 @@ class KernelCache:
         if stamps:
             return "|".join(stamps)
         return None
+
+    @classmethod
+    def _fingerprint_callable(cls, fn: object) -> str:
+        code = getattr(fn, "__code__", None)
+        if code is not None:
+            closure_repr = tuple(repr(cell.cell_contents) for cell in (getattr(fn, "__closure__", None) or ()))
+            raw = repr((getattr(fn, "__module__", None), getattr(fn, "__qualname__", None), code.co_code, code.co_consts, closure_repr))
+        else:
+            raw = repr(fn)
+        return sha256(raw.encode()).hexdigest()
+
+    @classmethod
+    def _record_postproc_callback(cls, name: str, py_fn: object, ffi_fn: object = None) -> None:
+        cb = ffi_fn if ffi_fn is not None else py_fn
+        handle = getattr(cb, "__ctypes_handle__", lambda: None)()
+        handle_key = getattr(handle, "value", None)
+        cls._postproc_registry[name] = (handle_key, cls._fingerprint_callable(py_fn))
+
+    @classmethod
+    def _postproc_callback_stamp(cls) -> dict[str, str]:
+        import tvm_ffi
+
+        callback_names = (
+            "tilelang_callback_ascend_postproc",
+            "tilelang_callback_cuda_postproc",
+            "tilelang_callback_hip_postproc",
+            "tilelang_callback_metal_postproc",
+            "tilelang_callback_c_host_postproc",
+        )
+        stamps: dict[str, str] = {}
+        for name in callback_names:
+            cb = tvm_ffi.get_global_func(name, allow_missing=True)
+            if cb is None:
+                cls._postproc_registry.pop(name, None)
+                continue
+            handle = getattr(cb, "__ctypes_handle__", lambda: None)()
+            handle_key = getattr(handle, "value", None)
+            recorded = cls._postproc_registry.get(name)
+            if recorded is not None and (recorded[0] is None or recorded[0] == handle_key):
+                stamps[name] = recorded[1]
+            else:
+                stamps[name] = sha256(f"{type(cb).__qualname__}:{handle_key}".encode()).hexdigest()
+        return stamps
 
     @staticmethod
     def _get_base_key() -> dict:
@@ -328,6 +372,8 @@ class KernelCache:
         }
         if toolchain is not None:
             key_data["toolchain"] = toolchain
+        if postproc := self._postproc_callback_stamp():
+            key_data["postproc"] = postproc
         # Sort keys to ensure consistency
         key_string = json.dumps(key_data, sort_keys=True)
         # Use SHA256 to generate hash key

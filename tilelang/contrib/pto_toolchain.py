@@ -196,8 +196,23 @@ def toolchain_stamp() -> dict[str, str]:
     ptoas_path = shutil.which("ptoas")
     if ptoas_path is None:
         raise RuntimeError("Cannot find the ptoas assembler. Install ptoas-vmi and make sure `ptoas` is on PATH.")
+    import importlib.metadata
+
+    pto_arch, pto_flags = resolve_pto_options()
+    try:
+        ptodsl_ver = importlib.metadata.version("ptoas-vmi")
+    except importlib.metadata.PackageNotFoundError:
+        try:
+            ptodsl_ver = importlib.metadata.version("ptoas")
+        except importlib.metadata.PackageNotFoundError:
+            ptodsl_ver = "unknown"
     return {
         "ptoas": _ptoas_version(ptoas_path),
+        "ptodsl": ptodsl_ver,
+        "pto_arch": pto_arch,
+        "pto_flags": shlex.join(pto_flags),
+        "pto_aicore_arch": os.environ.get("PTO_AICORE_ARCH", ""),
+        "template_path": os.path.abspath(str(env.TILELANG_TEMPLATE_PATH)),
         "cann": _cann_identity(),
         "bisheng": bisheng.get_bisheng_version(),
     }

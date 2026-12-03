@@ -113,7 +113,12 @@ def get_cann_version(home: str) -> str:
 
 def toolchain_stamp() -> dict[str, str]:
     """Identity of the active AscendC toolchain for cache keys."""
-    stamp = {"bisheng": get_bisheng_version()}
+    from tilelang.env import env
+
+    stamp = {
+        "bisheng": get_bisheng_version(),
+        "template_path": os.path.abspath(str(env.TILELANG_TEMPLATE_PATH)),
+    }
     if cann := get_cann_version(get_cann_home()):
         stamp["cann"] = cann
     return stamp

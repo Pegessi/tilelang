@@ -26,7 +26,10 @@ def register_ascend_postproc(func: Callable[[str, Target], str], override: bool 
               and returns the processed code (str).
         override: Whether to override existing registered function. Defaults to True.
     """
-    tvm_ffi.register_global_func("tilelang_callback_ascend_postproc", f=func, override=override)
+    from tilelang.cache.kernel_cache import KernelCache
+
+    registered = tvm_ffi.register_global_func("tilelang_callback_ascend_postproc", f=func, override=override)
+    KernelCache._record_postproc_callback("tilelang_callback_ascend_postproc", func, registered)
 
 
 def register_ascend_postproc_callback(func: Callable | bool = None, override: bool = True):
