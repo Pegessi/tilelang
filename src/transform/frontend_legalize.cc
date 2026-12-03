@@ -66,8 +66,28 @@ private:
     }
   }
 
+  static bool MustPreserveBinding(const PrimExpr &expr) {
+    bool must_preserve = false;
+    PostOrderVisit(expr, [&](const ffi::ObjectRef &obj) {
+      if (const auto *call = obj.as<CallNode>()) {
+        if (const auto *op = call->op.as<OpNode>()) {
+          std::string op_name(op->name);
+          if (op_name.rfind("tl.simd.", 0) == 0 ||
+              op_name.rfind("tl.vmi.", 0) == 0) {
+            must_preserve = true;
+          }
+        }
+      }
+    });
+    return must_preserve;
+  }
+
   Stmt VisitStmt_(const BindNode *node) final {
-    let_bindings_[node->var.get()] = node->value;
+    PrimExpr value = arith::IRMutatorWithAnalyzer::VisitExpr(node->value);
+    if (MustPreserveBinding(value)) {
+      return Bind(node->var, value, node->span);
+    }
+    let_bindings_[node->var.get()] = value;
     return Evaluate(Integer(0));
   }
 
