@@ -33,12 +33,27 @@ using namespace tirx;
 /// storage (1 byte / 2 logical elements), so the byte count is
 /// ceil(elements * elem_bits / 8).
 inline PrimExpr AscendMTEBytesFromElements(PrimExpr elements, int elem_bits) {
-  if (elem_bits % 8 == 0) {
-    return elements * make_const(elements.dtype(), elem_bits / 8);
+  if (const auto *imm = elements.as<IntImmNode>()) {
+    __int128 raw_bits = static_cast<__int128>(imm->value) * elem_bits;
+    __int128 bytes =
+        (elem_bits % 8 == 0)
+            ? (static_cast<__int128>(imm->value) * (elem_bits / 8))
+            : ((raw_bits >= 0) ? ((raw_bits + 7) / 8) : (raw_bits / 8));
+    if (elements.dtype().bits() <= 32 && bytes >= INT32_MIN &&
+        bytes <= INT32_MAX) {
+      return make_const(elements.dtype(), static_cast<int64_t>(bytes));
+    }
+    return make_const(DataType::Int(64), static_cast<int64_t>(bytes));
   }
-  return FloorDiv(elements * make_const(elements.dtype(), elem_bits) +
-                      make_const(elements.dtype(), 7),
-                  make_const(elements.dtype(), 8));
+  PrimExpr elems64 = elements.dtype().bits() < 64
+                         ? cast(DataType::Int(64), elements)
+                         : elements;
+  if (elem_bits % 8 == 0) {
+    return elems64 * make_const(elems64.dtype(), elem_bits / 8);
+  }
+  return FloorDiv(elems64 * make_const(elems64.dtype(), elem_bits) +
+                      make_const(elems64.dtype(), 7),
+                  make_const(elems64.dtype(), 8));
 }
 
 /// Normalize a possibly-empty unit axis for MTE descriptor planning.
@@ -114,9 +129,27 @@ struct StridedLayout {
         strides[i] = buf->strides[i];
       }
     } else {
-      strides[ndim - 1] = I(1);
+      bool use_i64 = false;
+      __int128 prod = 1;
+      for (int i = ndim - 1; i >= 1; --i) {
+        if (buf->shape[i].dtype().bits() > 32) {
+          use_i64 = true;
+        } else if (const auto *imm = buf->shape[i].as<IntImmNode>()) {
+          prod *= imm->value;
+          if (prod > INT32_MAX || prod < INT32_MIN) {
+            use_i64 = true;
+          }
+        } else {
+          use_i64 = true;
+        }
+      }
+      DataType stride_dt = use_i64 ? DataType::Int(64) : DataType::Int(32);
+      strides[ndim - 1] = make_const(stride_dt, 1);
       for (int i = ndim - 2; i >= 0; --i) {
-        strides[i] = strides[i + 1] * buf->shape[i + 1];
+        PrimExpr dim_ext = buf->shape[i + 1].dtype() == stride_dt
+                               ? buf->shape[i + 1]
+                               : cast(stride_dt, buf->shape[i + 1]);
+        strides[i] = strides[i + 1] * dim_ext;
       }
     }
 
@@ -188,7 +221,8 @@ struct StridedLayout {
       }
     }
 
-    if (!analyzer->CanProveEqual(result[0].stride, I(1))) {
+    if (!analyzer->CanProveEqual(result[0].stride,
+                                 make_const(result[0].stride.dtype(), 1))) {
       result.insert(result.begin(), Mode{I(1), I(1), -1});
     }
 
@@ -220,7 +254,8 @@ TryNormalizeMTE2DLayout(const Buffer &buf, const ffi::Array<Range> &range,
   // other axis is a fixed selector and the inner axis is contiguous.
   for (int inner = ndim - 1; inner >= 1 && inner_axis < 0; --inner) {
     const Mode &inner_mode = raw.modes[ndim - 1 - inner];
-    if (!analyzer->CanProveEqual(inner_mode.stride, I(1))) {
+    if (!analyzer->CanProveEqual(inner_mode.stride,
+                                 make_const(inner_mode.stride.dtype(), 1))) {
       continue;
     }
     for (int row = inner - 1; row >= 0; --row) {

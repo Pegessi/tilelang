@@ -551,8 +551,8 @@ Stmt LowerDMACopy(const AscendCopyNode &op, const LowerArgs &T,
     bool batched = src_layout.modes.size() == 3;
     const Mode &src_inner = src_layout.modes[0];
     const Mode &src_row = src_layout.modes[1];
-    PrimExpr src_row_stride_bytes = AscendMTEBytesFromElements(
-        cast(DataType::Int(32), src_row.stride), elem_bits);
+    PrimExpr src_row_stride_bytes =
+        AscendMTEBytesFromElements(src_row.stride, elem_bits);
 
     AscendFractalLayoutInfo dst_layout;
     bool has_dst_layout = false;
@@ -850,7 +850,9 @@ Stmt LowerDMACopy(const AscendCopyNode &op, const LowerArgs &T,
     PrimExpr raw_total_bytes =
         AscendMTEBytesFromElements(src_layout.modes[0].size, elem_bits);
     TVM_FFI_CHECK(
-        analyzer->CanProveEqual(FloorMod(raw_total_bytes, I(32)), I(0)),
+        analyzer->CanProveEqual(
+            FloorMod(raw_total_bytes, make_const(raw_total_bytes.dtype(), 32)),
+            make_const(raw_total_bytes.dtype(), 0)),
         ValueError)
         << "Ascend raw UB->L1 copy requires a payload that is a multiple of "
            "32 bytes, but got "
