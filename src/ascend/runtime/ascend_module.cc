@@ -72,6 +72,7 @@ enum class AclArgKind {
   kUInt16,
   kUInt32,
   kUInt64,
+  kFloat16,
   kFloat32,
   kFloat64,
   kHandle,
@@ -126,6 +127,9 @@ AclArgKind GetAclArgKind(DLDataType dtype, size_t index,
       break;
     }
   } else if (dtype.code == kDLFloat) {
+    if (dtype.bits == 16) {
+      return AclArgKind::kFloat16;
+    }
     if (dtype.bits == 32) {
       return AclArgKind::kFloat32;
     }
@@ -158,6 +162,8 @@ size_t GetAclArgSize(AclArgKind kind) {
     return sizeof(uint32_t);
   case AclArgKind::kUInt64:
     return sizeof(uint64_t);
+  case AclArgKind::kFloat16:
+    return sizeof(uint16_t);
   case AclArgKind::kFloat32:
     return sizeof(float);
   case AclArgKind::kFloat64:
@@ -195,6 +201,9 @@ size_t GetAclArgAlignment(AclArgKind kind) {
   case AclArgKind::kUInt64:
     alignment = alignof(uint64_t);
     break;
+  case AclArgKind::kFloat16:
+    alignment = alignof(uint16_t);
+    break;
   case AclArgKind::kFloat32:
     alignment = alignof(float);
     break;
@@ -229,6 +238,49 @@ void StoreAclArg(uint8_t *destination, U value) {
   std::memcpy(destination, &converted, sizeof(converted));
 }
 
+uint16_t Float32ToFloat16Bits(float value) {
+  uint32_t fbits = 0;
+  std::memcpy(&fbits, &value, sizeof(fbits));
+  uint16_t sign = static_cast<uint16_t>((fbits >> 16) & 0x8000U);
+  int32_t exp = static_cast<int32_t>((fbits >> 23) & 0xFFU) - 127 + 15;
+  uint32_t mant = fbits & 0x7FFFFFU;
+  if (exp <= 0) {
+    if (exp < -10) {
+      return sign;
+    }
+    mant |= 0x800000U;
+    uint32_t shift = static_cast<uint32_t>(14 - exp);
+    uint32_t half_mant = mant >> shift;
+    uint32_t rem = mant & ((1U << shift) - 1U);
+    uint32_t halfway = 1U << (shift - 1U);
+    if (rem > halfway || (rem == halfway && (half_mant & 1U))) {
+      ++half_mant;
+    }
+    return static_cast<uint16_t>(sign + half_mant);
+  }
+  if (exp == 0xFF - 127 + 15) {
+    if (mant == 0) {
+      return static_cast<uint16_t>(sign | 0x7C00U);
+    }
+    uint16_t nan_mant = static_cast<uint16_t>(mant >> 13);
+    return static_cast<uint16_t>(sign | 0x7C00U | (nan_mant ? nan_mant : 1U));
+  }
+  uint32_t half_mant = mant >> 13;
+  uint32_t rem = mant & 0x1FFFU;
+  if (rem > 0x1000U || (rem == 0x1000U && (half_mant & 1U))) {
+    ++half_mant;
+    if (half_mant == 0x400U) {
+      half_mant = 0;
+      ++exp;
+    }
+  }
+  if (exp >= 31) {
+    return static_cast<uint16_t>(sign | 0x7C00U);
+  }
+  return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exp) << 10) |
+                               half_mant);
+}
+
 void PackAclArg(const TVMFFIAny &source, AclArgKind kind,
                 uint8_t *destination) {
   switch (kind) {
@@ -248,6 +300,10 @@ void PackAclArg(const TVMFFIAny &source, AclArgKind kind,
     return StoreAclArg<uint32_t>(destination, source.v_int64);
   case AclArgKind::kUInt64:
     return StoreAclArg<uint64_t>(destination, source.v_int64);
+  case AclArgKind::kFloat16:
+    return StoreAclArg<uint16_t>(
+        destination,
+        Float32ToFloat16Bits(static_cast<float>(source.v_float64)));
   case AclArgKind::kFloat32:
     return StoreAclArg<float>(destination, source.v_float64);
   case AclArgKind::kFloat64:
