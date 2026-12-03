@@ -96,7 +96,8 @@ DataType GetBufferStorageDType(const Buffer &buf) {
 PrimExpr NormalizeFloat4ByteViewPtr(const Buffer &buf,
                                     const PrimExpr &fallback_ptr,
                                     const PrimExpr &logical_offset,
-                                    const PrimExpr &logical_extent) {
+                                    const PrimExpr &logical_extent,
+                                    int rw_mask) {
   DataType storage_dtype = GetBufferStorageDType(buf);
   if (!buf->dtype.is_float4_e2m1fn() || storage_dtype.is_float4_e2m1fn()) {
     return fallback_ptr;
@@ -109,7 +110,7 @@ PrimExpr NormalizeFloat4ByteViewPtr(const Buffer &buf,
               {TypeAnnotation(DataType::Int(8)), buf->data,
                Float4StorageBytes(logical_offset, buf->dtype),
                Float4StorageBytes(logical_extent, buf->dtype),
-               make_const(DataType::Int(32), 1)});
+               make_const(DataType::Int(32), rw_mask)});
 }
 
 // Map float32 source (L0C) + destination dtype → quant_pre hardware mode.
@@ -444,8 +445,12 @@ Stmt LowerDMACopy(const AscendCopyNode &op, const LowerArgs &T,
       op.dst, dst_range, op.dst->dtype.bits() * op.dst->dtype.lanes());
   PrimExpr src_region_elements = region_elements(src_range);
   PrimExpr dst_region_elements = region_elements(dst_range);
-  PrimExpr src_ptr = make_access_ptr(op.src, src_range, src_region_elements, 1);
-  PrimExpr dst_ptr = make_access_ptr(op.dst, dst_range, dst_region_elements, 2);
+  PrimExpr src_ptr = NormalizeFloat4ByteViewPtr(
+      op.src, make_access_ptr(op.src, src_range, src_region_elements, 1),
+      src_region.offset, src_region_elements, 1);
+  PrimExpr dst_ptr = NormalizeFloat4ByteViewPtr(
+      op.dst, make_access_ptr(op.dst, dst_range, dst_region_elements, 2),
+      dst_region.offset, dst_region_elements, 2);
 
   PrimExpr sid = I(0);
   PrimExpr zero = I(0);
@@ -463,10 +468,12 @@ Stmt LowerDMACopy(const AscendCopyNode &op, const LowerArgs &T,
         AscendMTEBytesFromElements(plan.dst_stride_elems, elem_bits);
 
     PrimExpr plan_total_elems = plan.row_elems * plan.n_rows;
-    PrimExpr plan_src_ptr =
-        make_access_ptr(op.src, src_range, plan_total_elems, 1);
-    PrimExpr plan_dst_ptr =
-        make_access_ptr(op.dst, dst_range, plan_total_elems, 2);
+    PrimExpr plan_src_ptr = NormalizeFloat4ByteViewPtr(
+        op.src, make_access_ptr(op.src, src_range, plan_total_elems, 1),
+        src_region.offset, plan_total_elems, 1);
+    PrimExpr plan_dst_ptr = NormalizeFloat4ByteViewPtr(
+        op.dst, make_access_ptr(op.dst, dst_range, plan_total_elems, 2),
+        dst_region.offset, plan_total_elems, 2);
     PrimExpr plan_total_bytes = plan_row_bytes * plan.n_rows;
 
     // Ascend GM->UB padding (data_select): an unaligned row is right-padded up
@@ -614,7 +621,7 @@ Stmt LowerDMACopy(const AscendCopyNode &op, const LowerArgs &T,
           Float4StorageBytes(valid_inner_elems, op.src->dtype);
       physical_dtype = "int8_t";
       src_ptr = NormalizeFloat4ByteViewPtr(op.src, src_ptr, src_region.offset,
-                                           src_region_elements);
+                                           src_region_elements, 1);
     }
 
     PrimExpr transpose_flag = I(needs_transpose ? 1 : 0);
