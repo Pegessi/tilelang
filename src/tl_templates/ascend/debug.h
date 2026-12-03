@@ -4,6 +4,7 @@
 #include <type_traits>
 
 #include "c_api/asc_simd.h"
+#include "tl_templates/ascend/ascend_fp8.h"
 
 // ---------------------------------------------------------------------------
 // Ascend debug-print runtime.
@@ -220,6 +221,109 @@
       printf("msg='%s' BlockIdx=%d: buffer=%s, index=%d, dtype=bfloat16 "      \
              "value=%f\n",                                                     \
              msg, BLOCK_IDX, buf_name, index, (float)val);                     \
+    }                                                                          \
+  };                                                                           \
+  ATTR inline float fp8_e4m3fn_bits_to_float(uint8_t bits) {                   \
+    const uint32_t sign = static_cast<uint32_t>(bits >> 7);                    \
+    const uint32_t exp = static_cast<uint32_t>((bits >> 3) & 0x0fu);           \
+    const uint32_t mant = static_cast<uint32_t>(bits & 0x07u);                 \
+    float out = 0.0f;                                                          \
+    if (exp == 15u && mant == 7u) {                                            \
+      uint32_t nan_bits = (sign << 31) | 0x7fc00000u;                          \
+      __builtin_memcpy(&out, &nan_bits, sizeof(float));                        \
+      return out;                                                              \
+    }                                                                          \
+    if (exp == 0u) {                                                           \
+      out = static_cast<float>(mant) * (1.0f / 512.0f);                        \
+      return sign ? -out : out;                                                \
+    }                                                                          \
+    uint32_t f32_bits = (sign << 31) | ((exp + 120u) << 23) | (mant << 20);    \
+    __builtin_memcpy(&out, &f32_bits, sizeof(float));                          \
+    return out;                                                                \
+  }                                                                            \
+  ATTR inline float fp8_e5m2_bits_to_float(uint8_t bits) {                     \
+    const uint32_t sign = static_cast<uint32_t>(bits >> 7);                    \
+    const uint32_t exp = static_cast<uint32_t>((bits >> 2) & 0x1fu);           \
+    const uint32_t mant = static_cast<uint32_t>(bits & 0x03u);                 \
+    float out = 0.0f;                                                          \
+    if (exp == 31u) {                                                          \
+      uint32_t sp_bits =                                                       \
+          (sign << 31) | 0x7f800000u | (mant ? 0x00400000u : 0u);              \
+      __builtin_memcpy(&out, &sp_bits, sizeof(float));                         \
+      return out;                                                              \
+    }                                                                          \
+    if (exp == 0u) {                                                           \
+      out = static_cast<float>(mant) * (1.0f / 65536.0f);                      \
+      return sign ? -out : out;                                                \
+    }                                                                          \
+    uint32_t f32_bits = (sign << 31) | ((exp + 112u) << 23) | (mant << 21);    \
+    __builtin_memcpy(&out, &f32_bits, sizeof(float));                          \
+    return out;                                                                \
+  }                                                                            \
+  template <> struct PrintTraits<tl::float_e4m3_t> {                           \
+    static ATTR inline void print_var(__gm__ const char *msg,                  \
+                                      tl::float_e4m3_t val) {                  \
+      printf("msg='%s' BlockIdx=%d: dtype=float8_e4m3fn value=%f\n", msg,      \
+             BLOCK_IDX, fp8_e4m3fn_bits_to_float(val.data));                   \
+    }                                                                          \
+    static ATTR inline void print_buffer(__gm__ const char *msg,               \
+                                         __gm__ const char *buf_name,          \
+                                         int index, tl::float_e4m3_t val) {    \
+      printf("msg='%s' BlockIdx=%d: buffer=%s, index=%d, "                     \
+             "dtype=float8_e4m3fn value=%f\n",                                 \
+             msg, BLOCK_IDX, buf_name, index,                                  \
+             fp8_e4m3fn_bits_to_float(val.data));                              \
+    }                                                                          \
+  };                                                                           \
+  template <> struct PrintTraits<float8_e4m3_t> {                              \
+    static ATTR inline void print_var(__gm__ const char *msg,                  \
+                                      float8_e4m3_t val) {                     \
+      static_assert(sizeof(float8_e4m3_t) == 1, "expected 1-byte fp8");        \
+      uint8_t bits = *reinterpret_cast<const uint8_t *>(&val);                 \
+      printf("msg='%s' BlockIdx=%d: dtype=float8_e4m3fn value=%f\n", msg,      \
+             BLOCK_IDX, fp8_e4m3fn_bits_to_float(bits));                       \
+    }                                                                          \
+    static ATTR inline void print_buffer(__gm__ const char *msg,               \
+                                         __gm__ const char *buf_name,          \
+                                         int index, float8_e4m3_t val) {       \
+      static_assert(sizeof(float8_e4m3_t) == 1, "expected 1-byte fp8");        \
+      uint8_t bits = *reinterpret_cast<const uint8_t *>(&val);                 \
+      printf("msg='%s' BlockIdx=%d: buffer=%s, index=%d, "                     \
+             "dtype=float8_e4m3fn value=%f\n",                                 \
+             msg, BLOCK_IDX, buf_name, index, fp8_e4m3fn_bits_to_float(bits)); \
+    }                                                                          \
+  };                                                                           \
+  template <> struct PrintTraits<tl::float_e5m2_t> {                           \
+    static ATTR inline void print_var(__gm__ const char *msg,                  \
+                                      tl::float_e5m2_t val) {                  \
+      printf("msg='%s' BlockIdx=%d: dtype=float8_e5m2 value=%f\n", msg,        \
+             BLOCK_IDX, fp8_e5m2_bits_to_float(val.data));                     \
+    }                                                                          \
+    static ATTR inline void print_buffer(__gm__ const char *msg,               \
+                                         __gm__ const char *buf_name,          \
+                                         int index, tl::float_e5m2_t val) {    \
+      printf("msg='%s' BlockIdx=%d: buffer=%s, index=%d, dtype=float8_e5m2 "   \
+             "value=%f\n",                                                     \
+             msg, BLOCK_IDX, buf_name, index,                                  \
+             fp8_e5m2_bits_to_float(val.data));                                \
+    }                                                                          \
+  };                                                                           \
+  template <> struct PrintTraits<float8_e5m2_t> {                              \
+    static ATTR inline void print_var(__gm__ const char *msg,                  \
+                                      float8_e5m2_t val) {                     \
+      static_assert(sizeof(float8_e5m2_t) == 1, "expected 1-byte fp8");        \
+      uint8_t bits = *reinterpret_cast<const uint8_t *>(&val);                 \
+      printf("msg='%s' BlockIdx=%d: dtype=float8_e5m2 value=%f\n", msg,        \
+             BLOCK_IDX, fp8_e5m2_bits_to_float(bits));                         \
+    }                                                                          \
+    static ATTR inline void print_buffer(__gm__ const char *msg,               \
+                                         __gm__ const char *buf_name,          \
+                                         int index, float8_e5m2_t val) {       \
+      static_assert(sizeof(float8_e5m2_t) == 1, "expected 1-byte fp8");        \
+      uint8_t bits = *reinterpret_cast<const uint8_t *>(&val);                 \
+      printf("msg='%s' BlockIdx=%d: buffer=%s, index=%d, dtype=float8_e5m2 "   \
+             "value=%f\n",                                                     \
+             msg, BLOCK_IDX, buf_name, index, fp8_e5m2_bits_to_float(bits));   \
     }                                                                          \
   };                                                                           \
   template <> struct PrintTraits<bool> {                                       \
