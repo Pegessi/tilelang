@@ -836,25 +836,35 @@ Rejection AcceptPlan(arith::Analyzer *analyzer, const AccessAddress &address,
             "cannot prove the descriptor extent is positive"};
   }
 
+  if (!RepresentableInInt64(analyzer, plan.offset) ||
+      !RepresentableInInt64(analyzer, plan.extent)) {
+    return {RejectionKind::kExtent,
+            "descriptor offset or extent exceeds signed 64-bit integer range"};
+  }
+  PrimExpr offset64 = WidenToInt64(plan.offset);
+  PrimExpr extent64 = WidenToInt64(plan.extent);
   if (plan.relative.has_value()) {
     std::optional<PrimExpr> source_relative =
         RelativeOffset(address.buffer, address.starts);
     if (!source_relative.has_value() ||
-        !analyzer->CanProveEqual(plan.relative.value() + plan.offset,
-                                 source_relative.value())) {
+        !RepresentableInInt64(analyzer, plan.relative.value()) ||
+        !RepresentableInInt64(analyzer, source_relative.value()) ||
+        !analyzer->CanProveEqual(WidenToInt64(plan.relative.value()) + offset64,
+                                 WidenToInt64(source_relative.value()))) {
       return {RejectionKind::kAddress,
               "the descriptor construction does not preserve the original "
               "access address"};
     }
   }
 
-  if (!analyzer->CanProve(plan.offset + IntConst(low) >= 0)) {
+  if (!analyzer->CanProve(offset64 + IntImm(DataType::Int(64), low) >= 0)) {
     return {RejectionKind::kLow,
             "the complete physical access envelope starts below the "
             "descriptor: 0 <= instruction_offset + envelope_low cannot be "
             "proven"};
   }
-  if (!analyzer->CanProve(plan.offset + IntConst(high) <= plan.extent)) {
+  if (!analyzer->CanProve(offset64 + IntImm(DataType::Int(64), high) <=
+                          extent64)) {
     return {RejectionKind::kHigh,
             "the complete physical access envelope exceeds the descriptor: "
             "instruction_offset + envelope_high <= descriptor_extent cannot be "
@@ -930,9 +940,14 @@ DescriptorPlan ChooseNegativePlan(arith::Analyzer *analyzer,
   // Candidate 1: one-dimensional unit-stride lowest-address relocation.
   const auto *load = address.source_operand.as<BufferLoadNode>();
   if (load != nullptr && load->indices.size() == 1 &&
-      IsUnitStride1d(address.buffer)) {
-    PrimExpr shifted = load->indices[0] + IntConst(low);
-    if (analyzer->CanProve(shifted >= 0)) {
+      IsUnitStride1d(address.buffer) &&
+      RepresentableInInt64(analyzer, load->indices[0])) {
+    PrimExpr shifted64 =
+        WidenToInt64(load->indices[0]) + IntImm(DataType::Int(64), low);
+    if (analyzer->CanProve(shifted64 >= 0)) {
+      PrimExpr shifted = load->indices[0].dtype() == DataType::Int(64)
+                             ? shifted64
+                             : Cast(load->indices[0].dtype(), shifted64);
       DescriptorPlan plan;
       plan.starts = {shifted};
       plan.extent = IntConst(width);
@@ -949,11 +964,13 @@ DescriptorPlan ChooseNegativePlan(arith::Analyzer *analyzer,
   std::optional<PrimExpr> source_relative =
       RelativeOffset(address.buffer, address.starts);
   if (source_relative.has_value() &&
+      RepresentableInInt64(analyzer, source_relative.value()) &&
       ProvablyNonNegativeStarts(analyzer, address) &&
       PaddedRowMajor(analyzer, address.buffer)) {
     DescriptorPlan plan;
     plan.starts = BufferZeros(address.buffer);
-    plan.extent = analyzer->Simplify(source_relative.value() + IntConst(high));
+    plan.extent = analyzer->Simplify(WidenToInt64(source_relative.value()) +
+                                     IntImm(DataType::Int(64), high));
     plan.offset = source_relative.value();
     plan.relative = IntConst(0);
     if (Accepted(AcceptPlan(analyzer, address, plan, low, high))) {
@@ -985,7 +1002,10 @@ DescriptorPlan ChooseNegativePlan(arith::Analyzer *analyzer,
         "the source index is negative or has no proven sign, so relocating the "
         "descriptor cannot preserve the address selected by negative-index "
         "legalization";
-  } else if (analyzer->CanProve(source_relative.value() + IntConst(low) < 0)) {
+  } else if (RepresentableInInt64(analyzer, source_relative.value()) &&
+             analyzer->CanProve(WidenToInt64(source_relative.value()) +
+                                    IntImm(DataType::Int(64), low) <
+                                0)) {
     reason =
         "the finite access envelope starts below the buffer view origin and no "
         "constructible descriptor covers it";
