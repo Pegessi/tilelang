@@ -92,6 +92,12 @@ using VarSet = std::unordered_set<Var, ffi::ObjectPtrHash, ffi::ObjectPtrEqual>;
 // declaration metadata do not by themselves make the storage live.
 class AllocationUsageCollector : public StmtExprVisitor {
 public:
+  static VarSet CollectAllocated(const Stmt &stmt) {
+    AllocationUsageCollector collector;
+    collector(stmt);
+    return std::move(collector.allocated_);
+  }
+
   static VarSet FindDeadAllocations(const Stmt &stmt) {
     AllocationUsageCollector collector;
     collector(stmt);
@@ -108,6 +114,7 @@ public:
 private:
   void VisitStmt_(const AllocBufferNode *op) final {
     allocated_.insert(op->buffer->data);
+    StmtExprVisitor::VisitStmt_(op);
   }
 
   void VisitStmt_(const DeclBufferNode *) final {}
@@ -144,11 +151,28 @@ public:
   static Stmt Apply(Stmt stmt, arith::Analyzer *analyzer,
                     std::optional<ControlFlowGraph> touch_pattern,
                     const StmtNode *context) {
+    VarSet initial_allocated = AllocationUsageCollector::CollectAllocated(stmt);
     VarSet dead_allocations =
         AllocationUsageCollector::FindDeadAllocations(stmt);
-    AscendNoOpRemover visitor(analyzer, std::move(touch_pattern), context,
-                              std::move(dead_allocations));
-    return visitor(std::move(stmt));
+    Stmt simplified =
+        AscendNoOpRemover(analyzer, std::move(touch_pattern), context,
+                          dead_allocations)(std::move(stmt));
+    VarSet remaining_allocated =
+        AllocationUsageCollector::CollectAllocated(simplified);
+    VarSet post_dead =
+        AllocationUsageCollector::FindDeadAllocations(simplified);
+    VarSet newly_eliminated = post_dead;
+    for (const Var &var : initial_allocated) {
+      if (!remaining_allocated.count(var) && !dead_allocations.count(var)) {
+        newly_eliminated.insert(var);
+      }
+    }
+    if (!newly_eliminated.empty()) {
+      simplified =
+          AscendNoOpRemover(analyzer, std::nullopt, nullptr,
+                            std::move(newly_eliminated))(std::move(simplified));
+    }
+    return simplified;
   }
 
 private:
