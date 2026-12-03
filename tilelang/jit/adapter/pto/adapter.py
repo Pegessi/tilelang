@@ -223,10 +223,11 @@ class PTOKernelAdapter(BaseKernelAdapter):
                         dynamic_symbolic_map[stride] = (1, i, j, stride_scale)
         return dynamic_symbolic_map
 
-    def _process_dynamic_symbolic_sources(self) -> dict[str, list[tuple[int, int, int]]]:
+    def _process_dynamic_symbolic_sources(self) -> dict[str, list[tuple[int, int, int, int]]]:
         """Build a multi-source map for cascaded None resolution.
 
-        For each dynamic symbol, maps to ALL buffers that carry it as (buffer_idx, dim_idx, storage_scale).
+        For each dynamic symbol, maps to ALL buffers that carry it as (kind, buffer_idx, dim_idx, storage_scale).
+        Each source retains its own kind: 0 for shape, 1 for stride.
         This allows the Cython wrapper to find a non-None carrier when some buffers are None.
         """
 
@@ -236,7 +237,7 @@ class PTOKernelAdapter(BaseKernelAdapter):
         func = self.prim_func
         params = func.params
         buffer_map = func.buffer_map
-        sources: dict[str, list[tuple[int, int, int]]] = {}
+        sources: dict[str, list[tuple[int, int, int, int]]] = {}
         for i, param in enumerate(params):
             if param in buffer_map:
                 buffer = buffer_map[param]
@@ -246,13 +247,13 @@ class PTOKernelAdapter(BaseKernelAdapter):
                         key = str(dim)
                         if key not in sources:
                             sources[key] = []
-                        sources[key].append((i, j, shape_scale(buffer, j)))
+                        sources[key].append((0, i, j, shape_scale(buffer, j)))
                 for j, stride in enumerate(buffer.strides):
                     if isinstance(stride, tirx.Var) and stride not in params:
                         key = str(stride)
                         if key not in sources:
                             sources[key] = []
-                        sources[key].append((i, j, stride_scale))
+                        sources[key].append((1, i, j, stride_scale))
         return sources
 
     def _process_scalar_param_vars(self) -> list[tirx.Var | None]:

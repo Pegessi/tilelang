@@ -197,6 +197,38 @@ def test_cython_dynamic_symbol_shared_by_shape_and_stride(present):
     assert lib.symbol == (4 if any(present) else 0)
 
 
+@pytest.mark.parametrize("present", [(True, True), (True, False), (False, True), (False, False)])
+def test_pto_dynamic_symbol_shared_by_shape_and_stride(present):
+    """PTOKernelWrapper must honor per-source shape vs stride kind across carriers."""
+    pto_wrapper_mod = pytest.importorskip("tilelang_pto_wrapper")
+    from tilelang.engine.param import KernelParam
+    from tilelang.jit.adapter.pto.adapter import PTOKernelAdapter
+
+    size = tvm.tirx.Var("size", "int64")
+    a_buffer = tvm.tirx.decl_buffer((2, 3), "float32", name="A", strides=(size, 1))
+    b_buffer = tvm.tirx.decl_buffer((size,), "float32", name="B")
+    func = tvm.tirx.PrimFunc(
+        [a_buffer.data, b_buffer.data],
+        tvm.tirx.Evaluate(0),
+        buffer_map={a_buffer.data: a_buffer, b_buffer.data: b_buffer},
+    )
+    adapter = PTOKernelAdapter.__new__(PTOKernelAdapter)
+    adapter.ir_module = tvm.IRModule({"main": func})
+    adapter.result_idx = []
+    adapter.target = tvm.target.Target("ascend")
+
+    params = [KernelParam.from_buffer(buffer) for buffer in (a_buffer, b_buffer)]
+    wrapper = pto_wrapper_mod.PTOKernelWrapper([], params, None, lambda: torch.device("cpu"), lambda dev: 0)
+    wrapper.set_dynamic_symbolic_map(adapter._process_dynamic_symbolic())
+    wrapper.set_dynamic_symbolic_sources(adapter._process_dynamic_symbolic_sources())
+    wrapper.set_scalar_param_vars(adapter._process_scalar_param_vars())
+
+    a = torch.empty_strided((2, 3), (4, 1)) if present[0] else None
+    b = torch.empty((4,)) if present[1] else None
+    resolved = wrapper._resolve_dynamic_values([a, b])
+    assert resolved[size] == (4 if any(present) else 0)
+
+
 def test_host_mapped_wrapper_keeps_default_cuda_resolver(monkeypatch):
     """Existing wrapper callers may omit the newly injectable resolver."""
     import ctypes
