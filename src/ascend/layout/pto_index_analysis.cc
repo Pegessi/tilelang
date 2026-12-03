@@ -183,7 +183,8 @@ bool IsSupportedAddressExpr(const PrimExpr &expr) {
       // known-pure builtins are currently allowed.
       // call_extern/call_pure_extern/call_llvm_intrin etc. are rejected:
       // their effect is opaque to this pass.
-      if (name == "tir.tvm_access_ptr" || name == "tl.access_ptr" ||
+      if (name == "tirx.tvm_access_ptr" || name == "tir.tvm_access_ptr" ||
+          name == "tl.access_ptr" || name == "tirx.address_of" ||
           name == "tir.address_of") {
         ExprVisitor::VisitExpr_(op);
         return;

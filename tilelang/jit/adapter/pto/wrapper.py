@@ -176,7 +176,7 @@ class TLPTOSourceWrapper:
             return mod["main"]
         for _, function in mod.functions.items():
             attr = function.attrs
-            if "tir.is_global_func" in attr and attr["tir.is_global_func"]:
+            if attr is not None and (attr.get("tirx.is_global_func") or attr.get("tir.is_global_func")):
                 return function
         raise ValueError("Cannot find primary function in the module.")
 

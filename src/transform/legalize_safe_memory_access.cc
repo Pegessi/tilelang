@@ -330,9 +330,11 @@ struct SafeMemChecker : public StmtExprVisitor {
       if (const auto *call = obj.as<CallNode>()) {
         if (const auto *op_node = call->op.as<OpNode>()) {
           String name = op_node->name;
-          if (name == "tir.bitwise_and" || name == "tir.bitwise_or" ||
-              name == "tir.bitwise_xor" || name == "tir.shift_left" ||
-              name == "tir.shift_right") {
+          if (name == "tirx.bitwise_and" || name == "tir.bitwise_and" ||
+              name == "tirx.bitwise_or" || name == "tir.bitwise_or" ||
+              name == "tirx.bitwise_xor" || name == "tir.bitwise_xor" ||
+              name == "tirx.shift_left" || name == "tir.shift_left" ||
+              name == "tirx.shift_right" || name == "tir.shift_right") {
             fragile = true;
           }
         }

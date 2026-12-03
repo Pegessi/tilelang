@@ -409,16 +409,18 @@ private:
     if (const auto *call = expr.as<CallNode>()) {
       if (const auto *opn = call->op.as<OpNode>()) {
         std::string n = opn->name;
-        if (n == "tir.exp" && call->args.size() == 1) {
+        if ((n == "tirx.exp" || n == "tir.exp") && call->args.size() == 1) {
           return EmitUnary(call->args[0], dtype, simd_vexp(), stmts);
         }
-        if ((n == "tir.log" || n == "tir.ln") && call->args.size() == 1) {
+        if ((n == "tirx.log" || n == "tirx.ln" || n == "tir.log" ||
+             n == "tir.ln") &&
+            call->args.size() == 1) {
           return EmitUnary(call->args[0], dtype, simd_vln(), stmts);
         }
-        if (n == "tir.sqrt" && call->args.size() == 1) {
+        if ((n == "tirx.sqrt" || n == "tir.sqrt") && call->args.size() == 1) {
           return EmitUnary(call->args[0], dtype, simd_vsqrt(), stmts);
         }
-        if (n == "tir.fabs" && call->args.size() == 1) {
+        if ((n == "tirx.fabs" || n == "tir.fabs") && call->args.size() == 1) {
           return EmitUnary(call->args[0], dtype, simd_vabs(), stmts);
         }
       }
