@@ -314,22 +314,47 @@ private:
     int dual_control = copy->dual_dst_ctl;
     int source_axis = SplitAxis(copy->src_range, dual_control, path);
     int destination_axis = SplitAxis(copy->dst_range, dual_control, path);
-    if (path == DualCopyPath::kSoftwareGMToUB) {
-      PrimExpr split_extent = copy->dst_range[destination_axis]->extent;
-      Call source = RewriteRegion(Downcast<Call>(call->args[0]), source_axis,
-                                  sid * split_extent, split_extent);
+    const bool gm_to_ub = (path == DualCopyPath::kSoftwareGMToUB);
+    PrimExpr full_extent = gm_to_ub ? copy->src_range[source_axis]->extent
+                                    : copy->dst_range[destination_axis]->extent;
+    PrimExpr split_extent = gm_to_ub ? copy->dst_range[destination_axis]->extent
+                                     : copy->src_range[source_axis]->extent;
+    PrimExpr split_offset = sid * split_extent;
+    if (as_const_int(full_extent) && as_const_int(split_extent)) {
+      if (gm_to_ub) {
+        Call source = RewriteRegion(Downcast<Call>(call->args[0]), source_axis,
+                                    split_offset, split_extent);
+        return Evaluate(
+            Call(call->dtype, call->op, {source, Downcast<Call>(call->args[1])},
+                 StripDualCopyAnnotations(call->annotations, false)));
+      }
+      Call destination =
+          RewriteRegion(Downcast<Call>(call->args[1]), destination_axis,
+                        split_offset, split_extent);
       return Evaluate(Call(call->dtype, call->op,
-                           {source, Downcast<Call>(call->args[1])},
-                           StripDualCopyAnnotations(call->annotations, false)));
+                           {Downcast<Call>(call->args[0]), destination},
+                           StripDualCopyAnnotations(call->annotations, true)));
     }
 
-    PrimExpr split_extent = copy->src_range[source_axis]->extent;
-    Call destination =
-        RewriteRegion(Downcast<Call>(call->args[1]), destination_axis,
-                      sid * split_extent, split_extent);
-    return Evaluate(Call(call->dtype, call->op,
-                         {Downcast<Call>(call->args[0]), destination},
-                         StripDualCopyAnnotations(call->annotations, true)));
+    DataType ext_dtype = full_extent.dtype();
+    PrimExpr clamped_extent = min(
+        cast(ext_dtype, split_extent),
+        max(full_extent - cast(ext_dtype, split_offset), make_zero(ext_dtype)));
+    Call source = RewriteRegion(
+        Downcast<Call>(call->args[0]), source_axis,
+        gm_to_ub ? cast(copy->src_range[source_axis]->min.dtype(), split_offset)
+                 : make_zero(copy->src_range[source_axis]->min.dtype()),
+        cast(copy->src_range[source_axis]->extent.dtype(), clamped_extent));
+    Call destination = RewriteRegion(
+        Downcast<Call>(call->args[1]), destination_axis,
+        gm_to_ub ? make_zero(copy->dst_range[destination_axis]->min.dtype())
+                 : cast(copy->dst_range[destination_axis]->min.dtype(),
+                        split_offset),
+        cast(copy->dst_range[destination_axis]->extent.dtype(),
+             clamped_extent));
+    return Evaluate(
+        Call(call->dtype, call->op, {source, destination},
+             StripDualCopyAnnotations(call->annotations, !gm_to_ub)));
   }
 
   Var RequireSid(const Call &call) const {
