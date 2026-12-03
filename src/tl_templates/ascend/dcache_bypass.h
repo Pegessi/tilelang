@@ -1,6 +1,8 @@
 #pragma once
 
+#include <bit>
 #include <stdint.h>
+#include <type_traits>
 
 namespace tl {
 
@@ -11,44 +13,56 @@ namespace tl {
 // to the 512B DCache line.
 
 template <typename T>
-__aicore__ inline T read_gm_bypass_dcache(__gm__ T *addr) {
-  static_assert(sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 ||
-                    sizeof(T) == 8,
+__aicore__ inline std::remove_cv_t<T> read_gm_bypass_dcache(__gm__ T *addr) {
+  using ValueT = std::remove_cv_t<T>;
+  static_assert(sizeof(ValueT) == 1 || sizeof(ValueT) == 2 ||
+                    sizeof(ValueT) == 4 || sizeof(ValueT) == 8,
                 "read_gm_bypass_dcache only supports 1/2/4/8-byte scalar "
                 "types");
-  if constexpr (sizeof(T) == 8) {
-    uint64_t bits = asc_load_dev(reinterpret_cast<__gm__ uint64_t *>(addr));
-    return *reinterpret_cast<T *>(&bits);
-  } else if constexpr (sizeof(T) == 4) {
-    uint32_t bits = asc_load_dev(reinterpret_cast<__gm__ uint32_t *>(addr));
-    return *reinterpret_cast<T *>(&bits);
-  } else if constexpr (sizeof(T) == 2) {
-    uint16_t bits = asc_load_dev(reinterpret_cast<__gm__ uint16_t *>(addr));
-    return *reinterpret_cast<T *>(&bits);
+  if constexpr (std::is_same_v<ValueT, bool>) {
+    return asc_load_dev(reinterpret_cast<__gm__ uint8_t *>(
+               const_cast<__gm__ ValueT *>(addr))) != 0;
+  } else if constexpr (sizeof(ValueT) == 8) {
+    return std::bit_cast<ValueT>(
+        asc_load_dev(reinterpret_cast<__gm__ uint64_t *>(
+            const_cast<__gm__ ValueT *>(addr))));
+  } else if constexpr (sizeof(ValueT) == 4) {
+    return std::bit_cast<ValueT>(
+        asc_load_dev(reinterpret_cast<__gm__ uint32_t *>(
+            const_cast<__gm__ ValueT *>(addr))));
+  } else if constexpr (sizeof(ValueT) == 2) {
+    return std::bit_cast<ValueT>(
+        asc_load_dev(reinterpret_cast<__gm__ uint16_t *>(
+            const_cast<__gm__ ValueT *>(addr))));
   } else {
-    uint8_t bits = asc_load_dev(reinterpret_cast<__gm__ uint8_t *>(addr));
-    return *reinterpret_cast<T *>(&bits);
+    return std::bit_cast<ValueT>(asc_load_dev(
+        reinterpret_cast<__gm__ uint8_t *>(const_cast<__gm__ ValueT *>(addr))));
   }
 }
 
 template <typename T>
-__aicore__ inline void write_gm_bypass_dcache(__gm__ T *addr, T value) {
-  static_assert(sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 ||
-                    sizeof(T) == 8,
+__aicore__ inline void write_gm_bypass_dcache(__gm__ T *addr,
+                                              std::type_identity_t<T> value) {
+  using ValueT = std::remove_cv_t<T>;
+  static_assert(sizeof(ValueT) == 1 || sizeof(ValueT) == 2 ||
+                    sizeof(ValueT) == 4 || sizeof(ValueT) == 8,
                 "write_gm_bypass_dcache only supports 1/2/4/8-byte scalar "
                 "types");
-  if constexpr (sizeof(T) == 8) {
-    uint64_t bits = *reinterpret_cast<uint64_t *>(&value);
-    asc_store_dev(reinterpret_cast<__gm__ uint64_t *>(addr), bits);
-  } else if constexpr (sizeof(T) == 4) {
-    uint32_t bits = *reinterpret_cast<uint32_t *>(&value);
-    asc_store_dev(reinterpret_cast<__gm__ uint32_t *>(addr), bits);
-  } else if constexpr (sizeof(T) == 2) {
-    uint16_t bits = *reinterpret_cast<uint16_t *>(&value);
-    asc_store_dev(reinterpret_cast<__gm__ uint16_t *>(addr), bits);
+  if constexpr (std::is_same_v<ValueT, bool>) {
+    asc_store_dev(reinterpret_cast<__gm__ uint8_t *>(addr),
+                  static_cast<uint8_t>(value ? 1 : 0));
+  } else if constexpr (sizeof(ValueT) == 8) {
+    asc_store_dev(reinterpret_cast<__gm__ uint64_t *>(addr),
+                  std::bit_cast<uint64_t>(value));
+  } else if constexpr (sizeof(ValueT) == 4) {
+    asc_store_dev(reinterpret_cast<__gm__ uint32_t *>(addr),
+                  std::bit_cast<uint32_t>(value));
+  } else if constexpr (sizeof(ValueT) == 2) {
+    asc_store_dev(reinterpret_cast<__gm__ uint16_t *>(addr),
+                  std::bit_cast<uint16_t>(value));
   } else {
-    uint8_t bits = *reinterpret_cast<uint8_t *>(&value);
-    asc_store_dev(reinterpret_cast<__gm__ uint8_t *>(addr), bits);
+    asc_store_dev(reinterpret_cast<__gm__ uint8_t *>(addr),
+                  std::bit_cast<uint8_t>(value));
   }
 }
 
