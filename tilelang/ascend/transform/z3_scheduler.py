@@ -573,18 +573,32 @@ def z3_schedule_loop_python(
             raise RuntimeError(
                 "Manual schedule constraints are infeasible; check per-pipe source order, T.Stage values, dependencies, and resource usage"
             )
-        # No feasible II found. Fall back to a trivial sequential (non-pipelined)
-        # schedule: each task starts right after the previous one finishes, in
-        # index order. II = sum(latencies) makes successive loop iterations
-        # non-overlapping. best_ii is clamped to >= 1 to avoid downstream
-        # division by zero.
-        if verbose:
-            print("[Python Z3 Loop] No feasible II found; falling back to sequential schedule")
+        # No feasible II found. Build the candidate 1-version sequential
+        # schedule in task index order, then verify that 1-version memory fits
+        # hardware capacity and all data dependencies are satisfied.
         start_times = [0] * n
         for i in range(1, n):
             start_times[i] = start_times[i - 1] + latencies[i - 1]
         best_ii = max(sum(latencies), 1)
         buffer_versions = [1] * len(buffer_sizes)
+        for g_idx, group in enumerate(memory_groups):
+            cap = group[0]
+            idxs = group[1:]
+            single_version_bytes = sum(buffer_sizes[i] for i in idxs)
+            if single_version_bytes > cap:
+                raise RuntimeError(
+                    f"Memory group {g_idx} requires {single_version_bytes} bytes "
+                    f"even with 1 buffer version, exceeding hardware capacity "
+                    f"{cap} bytes"
+                )
+        for u, v, distance, latency in data_deps:
+            eff_distance = distance if distance >= 0 else buffer_versions[-distance - 1]
+            if start_times[v] - start_times[u] < latency - best_ii * eff_distance:
+                raise RuntimeError(
+                    f"Sequential fallback cannot satisfy data dependency from task {u} to task {v} (distance={distance}, latency={latency})"
+                )
+        if verbose:
+            print("[Python Z3 Loop] No feasible II found; falling back to sequential schedule")
     else:
         if verbose:
             print(f"[Python Z3 Loop] Minimal feasible II = {best_ii}")
