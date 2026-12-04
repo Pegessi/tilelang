@@ -3,7 +3,7 @@
 import pytest
 
 from tilelang import tvm
-from tilelang.layout import Layout, make_strided_slice
+from tilelang.layout import Layout, make_ascend_major_k_layout, make_strided_slice
 from tvm import tirx
 
 
@@ -32,3 +32,41 @@ def test_strided_slice_accumulates_base_offsets(strides, symbolic, first_offset,
         assert list(result.shape) == list(shape)
         assert list(result.strides) == list(strides or (8, 1))
         assert analyzer.can_prove_equal(result.elem_offset, base + relative_offset)
+
+
+def test_strided_slice_nz_aligned_vs_cross_fractal_unaligned():
+    logical = tirx.decl_buffer((32, 32), "float16", scope="shared.l1")
+    nz_layout = make_ascend_major_k_layout(logical)
+    phys = tirx.decl_buffer((2, 2, 16, 16), "float16", scope="shared.l1")
+
+    aligned = make_strided_slice(
+        phys,
+        nz_layout,
+        [tvm.ir.Range.from_min_extent(0, 16), tvm.ir.Range.from_min_extent(16, 16)],
+    )
+    assert [int(x) for x in aligned.shape] == [1, 1, 16, 16]
+    assert int(aligned.elem_offset) == 512
+
+    sub_c0 = make_strided_slice(
+        phys,
+        nz_layout,
+        [tvm.ir.Range.from_min_extent(0, 16), tvm.ir.Range.from_min_extent(8, 4)],
+    )
+    assert [int(x) for x in sub_c0.shape] == [1, 1, 16, 4]
+    assert int(sub_c0.elem_offset) == 8
+
+    # Cross-C0 / unaligned fractal slice [0:16, 8:24] spans two fractals and cannot
+    # be represented as a single strided view without inflating volume to 512 and
+    # shifting base offset to col=0.
+    with pytest.raises(ValueError, match="does not map bijectively"):
+        make_strided_slice(
+            phys,
+            nz_layout,
+            [tvm.ir.Range.from_min_extent(0, 16), tvm.ir.Range.from_min_extent(8, 16)],
+        )
+
+    with pytest.raises(ValueError, match="does not match physical bounding-box origin"):
+        rev_layout = Layout((4,), lambda i: (3 - i,))
+        rev_phys = tirx.decl_buffer((4,), "float16", scope="shared.dyn")
+        make_strided_slice(rev_phys, rev_layout, [tvm.ir.Range.from_min_extent(1, 2)])
+

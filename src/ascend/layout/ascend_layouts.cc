@@ -415,12 +415,56 @@ Layout makeAscendNDLayout(const Buffer &buffer) {
 tirx::Buffer MakeStridedSlice(const tirx::Buffer &phys_buf,
                               const Layout &layout,
                               const Array<Range> &logical_region) {
+  ICHECK_EQ(logical_region.size(), layout->InputDim())
+      << "MakeStridedSlice: logical region rank (" << logical_region.size()
+      << ") != layout input rank (" << layout->InputDim() << ")";
+
   Array<Range> phys_region = layout->MapRegionBounds(logical_region);
   int n = static_cast<int>(phys_region.size());
 
   ICHECK_EQ(n, static_cast<int>(phys_buf->shape.size()))
       << "MakeStridedSlice: physical region rank (" << n
       << ") != physical buffer rank (" << phys_buf->shape.size() << ")";
+  if (!phys_buf->strides.empty()) {
+    ICHECK_EQ(static_cast<int>(phys_buf->strides.size()), n)
+        << "MakeStridedSlice: explicit physical buffer strides rank ("
+        << phys_buf->strides.size() << ") != physical region rank (" << n
+        << ")";
+  }
+
+  arith::Analyzer analyzer;
+  PrimExpr logical_vol = IntImm(DataType::Int(64), 1);
+  bool has_empty_dim = false;
+  Array<PrimExpr> logical_mins;
+  logical_mins.reserve(logical_region.size());
+  for (const Range &r : logical_region) {
+    if (analyzer.CanProveEqual(r->extent, 0)) {
+      has_empty_dim = true;
+    }
+    logical_vol = logical_vol * cast(DataType::Int(64), r->extent);
+    logical_mins.push_back(r->min);
+  }
+  PrimExpr phys_vol = IntImm(DataType::Int(64), 1);
+  for (const Range &r : phys_region) {
+    phys_vol = phys_vol * cast(DataType::Int(64), r->extent);
+  }
+  TVM_FFI_CHECK(analyzer.CanProveEqual(logical_vol, phys_vol), ValueError)
+      << "MakeStridedSlice: logical region " << logical_region
+      << " does not map bijectively to a contiguous strided physical box "
+      << phys_region << " (logical volume " << analyzer.Simplify(logical_vol)
+      << " vs physical bounding-box volume " << analyzer.Simplify(phys_vol)
+      << ")";
+  if (!has_empty_dim) {
+    Array<PrimExpr> mapped_origin = layout->Forward(logical_mins);
+    for (int i = 0; i < n; ++i) {
+      TVM_FFI_CHECK(analyzer.CanProveEqual(mapped_origin[i], phys_region[i]->min),
+                    ValueError)
+          << "MakeStridedSlice: logical origin " << logical_mins
+          << " maps to physical coordinate " << mapped_origin
+          << ", which does not match physical bounding-box origin at dim " << i
+          << " (" << phys_region[i]->min << ")";
+    }
+  }
 
   // Use phys_buf's explicit strides if present, otherwise compute row-major.
   Array<PrimExpr> strides;
