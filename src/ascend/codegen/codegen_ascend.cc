@@ -784,10 +784,12 @@ CodeGenTileLangAscend::CollectVFCaptures(const SBlockNode *op) const {
     const DataType dtype = var->dtype;
     ICHECK(dtype.lanes() == 1 &&
            (dtype.is_int() || dtype.is_uint() || dtype.is_float() ||
+            dtype.is_bfloat16() || tl::IsAscendVectorizableFP8(dtype) ||
             dtype.is_handle() || dtype.is_bool()))
         << op->name_hint << " capture variable `" << var
         << "` has unsupported dtype `" << dtype
-        << "`. Only scalar int/uint/float/bool/handle are supported.";
+        << "`. Only scalar int/uint/float/bfloat16/fp8/bool/handle are "
+           "supported.";
     captures.push_back(var);
   }
   return captures;
@@ -872,6 +874,7 @@ void CodeGenTileLangAscend::EmitVFFunction(const SBlockNode *op,
     std::string vname =
         (pit != vf_param_name.end()) ? pit->second : resolve_var_name(v);
     if (!v->type_annotation.as<PointerTypeNode>()) {
+      VFModeScope param_vf_scope(this, vf_mode);
       PrintType(v.dtype(), decl_stream);
       decl_stream << " " << vname;
     } else {
