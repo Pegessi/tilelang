@@ -221,9 +221,13 @@ private:
       current_core_mask_ = kCoreVector;
     else if (op->name_hint == "CUBE")
       current_core_mask_ = kCoreCube;
-    // Scope blocks provide the pipe for bare BufferStore/BufferLoad accesses
-    // that are not nested in an instruction call.
-    ResourcePipe block_pipe = GetAscendBlockPipe(op->name_hint);
+    // Only VF execution blocks (SIMT_VF / SIMD_VF) run bare BufferLoad/
+    // BufferStore accesses on PIPE_V. Core-section SBlocks ("VECTOR" /
+    // "CUBE") leave out-of-VF elementwise UB accesses on PIPE_S.
+    ResourcePipe block_pipe =
+        (op->name_hint == "SIMT_VF" || op->name_hint == "SIMD_VF")
+            ? ResourcePipe::kVector
+            : ResourcePipe::kUnknown;
     bool has_block_pipe = block_pipe != ResourcePipe::kUnknown;
     if (has_block_pipe)
       pipe_stack_.push_back(block_pipe);
@@ -263,7 +267,8 @@ private:
       e.touched.push_back(buf);
       e.is_write.push_back(true);
       e.core_mask = current_core_mask_;
-      e.exec_pipe = CurrentExecPipe();
+      e.exec_pipe =
+          pipe_stack_.empty() ? ResourcePipe::kScalar : pipe_stack_.back();
       linear_events.push_back(e);
     }
   }
@@ -278,7 +283,8 @@ private:
       e.touched.push_back(buf);
       e.is_write.push_back(false);
       e.core_mask = current_core_mask_;
-      e.exec_pipe = CurrentExecPipe();
+      e.exec_pipe =
+          pipe_stack_.empty() ? ResourcePipe::kScalar : pipe_stack_.back();
       linear_events.push_back(e);
     }
   }
