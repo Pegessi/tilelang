@@ -92,21 +92,32 @@ public:
   explicit VersionedStorageAllocationCollector(BufferVersionMap versions)
       : versions_(std::move(versions)) {}
 
-  void VisitStmt_(const AllocBufferNode *op) final {
-    const Buffer &buffer = op->buffer;
+  void RecordCandidate(const Buffer &buffer, bool is_alloc) {
     auto version = versions_.find(buffer->data);
-    if (version != versions_.end()) {
-      StorageAllocationInfo &info = allocations_[buffer->data];
+    if (version == versions_.end()) {
+      return;
+    }
+    StorageAllocationInfo &info = allocations_[buffer->data];
+    if (is_alloc) {
       info.has_allocation = true;
-      if (!info.version_carrier.has_value() && !buffer->shape.empty()) {
-        arith::Analyzer analyzer;
-        if (analyzer.CanProveEqual(
-                buffer->shape[0],
-                make_const(buffer->shape[0].dtype(), (*version).second))) {
-          info.version_carrier = buffer;
-        }
+    }
+    if (!info.version_carrier.has_value() && !buffer->shape.empty()) {
+      arith::Analyzer analyzer;
+      if (analyzer.CanProveEqual(
+              buffer->shape[0],
+              make_const(buffer->shape[0].dtype(), (*version).second))) {
+        info.version_carrier = buffer;
       }
     }
+  }
+
+  void VisitStmt_(const AllocBufferNode *op) final {
+    RecordCandidate(op->buffer, /*is_alloc=*/true);
+    StmtExprVisitor::VisitStmt_(op);
+  }
+
+  void VisitStmt_(const DeclBufferNode *op) final {
+    RecordCandidate(op->buffer, /*is_alloc=*/false);
     StmtExprVisitor::VisitStmt_(op);
   }
 
