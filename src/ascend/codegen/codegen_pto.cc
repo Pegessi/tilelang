@@ -8195,10 +8195,19 @@ void CodeGenTileLangPTO::VisitStmt_(const ForNode *op) {
     // PTODSL rewrites native range loops to device-side scf.for and infers
     // loop-carried SSA values automatically. Keep its MLIR index induction
     // variable separate from the authored TIR dtype used by the loop body.
+    auto adapt_range_bound = [](const PrimExpr &bound,
+                                const std::string &printed) {
+      if (bound.dtype().is_uint() && bound.as<IntImmNode>() == nullptr) {
+        return "pto.cast(" + printed + ", pto.index)";
+      }
+      return printed;
+    };
     range_vid = name_supply_->FreshName("_tl_range_" + vid, false);
     stream << "for " << range_vid << " in "
-           << (pto_unroll_hint ? "pto.range(" : "range(") << begin << ", "
-           << end << ", " << step_expr;
+           << (pto_unroll_hint ? "pto.range(" : "range(")
+           << adapt_range_bound(start, begin) << ", "
+           << adapt_range_bound(stop, end) << ", "
+           << adapt_range_bound(step, step_expr);
     if (pto_unroll_hint) {
       if (has_unroll_factor) {
         stream << ", unroll_factor=" << current_unroll_factor_;
