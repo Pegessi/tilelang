@@ -443,8 +443,13 @@ private:
       max_stage = std::max(max_stage, stage);
     }
 
-    PrimExpr loop_step =
-        op->step.has_value() ? op->step.value() : IntImm(DataType::Int(32), 1);
+    DataType idx_dtype = op->loop_var.dtype();
+    PrimExpr loop_step = op->step.has_value()
+                             ? cast(idx_dtype, op->step.value())
+                             : make_const(idx_dtype, 1);
+    PrimExpr last_iter =
+        op->min +
+        FloorDiv(op->extent - make_const(idx_dtype, 1), loop_step) * loop_step;
     Array<Stmt> body;
     for (const Stmt &child : children) {
       int stage = GetUnitStage(child);
@@ -456,18 +461,15 @@ private:
         continue;
       }
 
+      PrimExpr stage_shift =
+          loop_step * make_const(idx_dtype, stage - min_stage);
       Map<Var, PrimExpr> substitution;
-      substitution.Set(op->loop_var,
-                       op->loop_var -
-                           loop_step * (static_cast<int>(stage) - min_stage));
+      substitution.Set(op->loop_var, op->loop_var - stage_shift);
       if (is_let) {
         Map<Var, PrimExpr> clamped_substitution;
         clamped_substitution.Set(
             op->loop_var,
-            Max(op->min,
-                Min(op->min + op->extent - loop_step,
-                    op->loop_var -
-                        loop_step * (static_cast<int>(stage) - min_stage))));
+            Max(op->min, Min(last_iter, op->loop_var - stage_shift)));
         body.push_back(Substitute(std::move(lowered), clamped_substitution));
         continue;
       }
