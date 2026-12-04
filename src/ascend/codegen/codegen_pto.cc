@@ -2570,6 +2570,7 @@ void CodeGenTileLangPTO::EmitInlineSimtVF(const SBlockNode *op,
   const auto body_start = stream.tellp();
   bool saved_inside_simtvf_body = inside_simtvf_body_;
   inside_simtvf_body_ = true;
+  ResetRngState_();
 
   // Older TIR forms keep section-local allocations on the SBlock. Current
   // lowering emits them as AllocBuffer statements in the body.
@@ -2585,6 +2586,7 @@ void CodeGenTileLangPTO::EmitInlineSimtVF(const SBlockNode *op,
     stream << "pass\n";
   }
 
+  ResetRngState_();
   inside_simtvf_body_ = saved_inside_simtvf_body;
   EndScope(simt_scope);
 }

@@ -843,9 +843,12 @@ void CodeGenTileLangAscend::EmitVFFunction(const SBlockNode *op,
     // VF mode governs only helper-body expression lowering. Capture setup and
     // the helper signature use the surrounding kernel ABI, so keeping them in
     // VF mode can change scalar capture types (for example fp8_e4_t).
+    std::string saved_rng_state_var = ascend_rng_state_var_;
+    ascend_rng_state_var_.clear();
     VFModeScope vf_mode_scope(this, vf_mode);
     this->VisitStmt(op->body);
     helper_body = FixIndent(stream.str());
+    ascend_rng_state_var_ = std::move(saved_rng_state_var);
   }
   stream.str("");
   stream.clear();
