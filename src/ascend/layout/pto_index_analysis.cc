@@ -7,6 +7,7 @@
 #include "pto_index_analysis.h"
 
 #include <tvm/ir/op.h>
+#include <tvm/tirx/builtin.h>
 #include <tvm/tirx/stmt_functor.h>
 
 #include <functional>
@@ -183,7 +184,16 @@ bool IsSupportedAddressExpr(const PrimExpr &expr) {
       // known-pure builtins are currently allowed.
       // call_extern/call_pure_extern/call_llvm_intrin etc. are rejected:
       // their effect is opaque to this pass.
-      if (name == "tir.tvm_access_ptr" || name == "tl.access_ptr" ||
+      if (op->op.same_as(tirx::builtin::tvm_access_ptr()) ||
+          op->op.same_as(tirx::builtin::address_of()) ||
+          op->op.same_as(tirx::builtin::bitwise_and()) ||
+          op->op.same_as(tirx::builtin::bitwise_or()) ||
+          op->op.same_as(tirx::builtin::bitwise_xor()) ||
+          op->op.same_as(tirx::builtin::bitwise_not()) ||
+          op->op.same_as(tirx::builtin::shift_left()) ||
+          op->op.same_as(tirx::builtin::shift_right()) ||
+          op->op.same_as(tirx::builtin::if_then_else()) ||
+          name == "tir.tvm_access_ptr" || name == "tl.access_ptr" ||
           name == "tir.address_of") {
         ExprVisitor::VisitExpr_(op);
         return;
