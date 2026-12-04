@@ -378,7 +378,14 @@ private:
           << "Conflicting nested MX K-axis uses for L1 buffer data";
     }
     // Parent binds this block's iter vars into the analyzer before recursing.
+    bool is_simtvf = op->name_hint == "SIMT_VF";
+    if (is_simtvf) {
+      ++simtvf_depth_;
+    }
     Stmt stmt = Parent::VisitStmt_(op);
+    if (is_simtvf) {
+      --simtvf_depth_;
+    }
     layout_map_ = saved;
     mx_l1_k_axes_ = std::move(saved_mx_l1_k_axes);
     return stmt;
@@ -386,7 +393,7 @@ private:
 
   Stmt VisitStmt_(const EvaluateNode *op) final {
     const auto *call = op->value.as<CallNode>();
-    if (!call || !IsAscendCopyCall(call)) {
+    if (!call || !IsAscendCopyCall(call) || simtvf_depth_ > 0) {
       return Parent::VisitStmt_(op);
     }
 
@@ -450,6 +457,7 @@ private:
   }
 
   int task_depth_{0};
+  int simtvf_depth_{0};
   LayoutMap layout_map_;
   VarAxisMap mx_l1_k_axes_;
 };
