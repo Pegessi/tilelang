@@ -105,10 +105,18 @@ private:
       return store;
     }
 
+    const std::string scope = store->buffer.scope();
+    TVM_FFI_CHECK(scope == "local" || scope == "local.fragment" ||
+                      scope == "local.simd" || scope == "local.vmi",
+                  ValueError)
+        << "MODE_MERGING destination must be a mutable local/SIMD register, "
+           "got buffer `"
+        << store->buffer->name << "` in scope `" << scope << "`";
     // Inactive lanes read the old value from the assignment destination.
     const BufferLoad destination(store->buffer, store->indices);
-    const DataType index_dtype =
-        store->indices.empty() ? DataType::Int(32) : store->indices[0].dtype();
+    const DataType index_dtype = store->indices.empty()
+                                     ? DataType::Int(32)
+                                     : store->indices[0].dtype().element_of();
     const PrimExpr destination_ptr =
         Call(DataType::Handle(), tl::access_ptr(),
              {destination, IntImm(index_dtype, 1),
