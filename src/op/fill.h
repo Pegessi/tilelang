@@ -51,6 +51,9 @@ struct FillImpl {
 
   Stmt (*lower)(const FillNode &op, const LowerArgs &lower_args,
                 arith::Analyzer *analyzer);
+  LayoutMap (*infer_layout)(const FillNode &op,
+                            const LayoutInferArgs &layout_args,
+                            InferLevel level) = nullptr;
 };
 
 void RegisterFillImpl(FillImpl impl);

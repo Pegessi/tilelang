@@ -123,11 +123,23 @@ Stmt LowerAscendFill(const FillNode &op, const LowerArgs &lower_args,
   return backend::Fill::Lower(op, lower_args, analyzer);
 }
 
+LayoutMap InferAscendFillLayout(const FillNode &op,
+                                const LayoutInferArgs &layout_args,
+                                InferLevel level) {
+  if (IsL1Buffer(op.dst) && op.dst->shape.size() >= 2 &&
+      level == InferLevel::kFree &&
+      !ascend::FindLayoutForBuffer(layout_args.layout_map, op.dst).defined()) {
+    return {{op.dst, MakeAscendMajorKLayout(op.dst)}};
+  }
+  return {};
+}
+
 bool RegisterAscendFill() {
   RegisterFillImpl(FillImpl{
       "ascend.Fill",
       MatchAscendFillTarget,
       LowerAscendFill,
+      InferAscendFillLayout,
   });
   return true;
 }

@@ -221,6 +221,14 @@ Stmt FillNode::Lower(const LowerArgs &lower_args,
  */
 LayoutMap FillNode::InferLayout(const LayoutInferArgs &layout_args,
                                 InferLevel level) const {
+  if (layout_args.target.defined()) {
+    for (const FillImpl &impl : FillImplRegistry()) {
+      if (impl.match_target(layout_args.target) &&
+          impl.infer_layout != nullptr) {
+        return impl.infer_layout(*this, layout_args, level);
+      }
+    }
+  }
   return {};
 }
 

@@ -20,6 +20,7 @@
 #include "ascend/op/utils.h"
 #include "op/builtin.h"
 #include "op/copy.h"
+#include "op/fill.h"
 #include "op/utils.h"
 #include "transform/common/attr.h"
 
@@ -474,6 +475,40 @@ private:
       BufferRegion buffer_region = NormalizeToBufferRegion(GetRef<Call>(op));
       if (buffers_.count(buffer_region->buffer))
         return MakeRegion_(RewriteRegion_(buffer_region), GetRef<Call>(op));
+    }
+    if (op->op.same_as(Fill::Get())) {
+      Fill fill(op->args, op->annotations);
+      Call call = Downcast<Call>(Parent::VisitExpr_(op));
+      if (!IsL1Buffer(fill->dst) || !buffers_.count(fill->dst))
+        return call;
+      Fill rewritten(call->args, call->annotations);
+      Array<Range> ranges = rewritten->region;
+      const auto &logical_shape = logical_shapes_[fill->dst];
+      bool updated = false;
+      for (size_t i = 0; i < ranges.size(); ++i) {
+        if (analyzer_->CanProveEqual(ranges[i]->min, 0) &&
+            analyzer_->CanProveEqual(ranges[i]->extent, logical_shape[i])) {
+          ranges.Set(i, Range::FromMinExtent(ranges[i]->min,
+                                             rewritten->dst->shape[i]));
+          updated = true;
+        }
+      }
+      if (updated) {
+        Array<PrimExpr> mins;
+        for (const Range &range : ranges)
+          mins.push_back(range->min);
+        Array<PrimExpr> reg_args{BufferLoad(rewritten->dst, mins),
+                                 IntImm(DataType::Int(32), kAccessWrite)};
+        for (const Range &range : ranges)
+          reg_args.push_back(range->extent);
+        Span reg_span;
+        if (const auto *orig_reg = call->args[0].as<CallNode>())
+          reg_span = orig_reg->span;
+        call.CopyOnWrite()->args.Set(
+            0, Call(DataType::Handle(), ::tvm::tl::region(),
+                    std::move(reg_args), {}, reg_span));
+      }
+      return call;
     }
     if (IsAscendCopyCall(op)) {
       Copy copy(op->args, op->annotations);
