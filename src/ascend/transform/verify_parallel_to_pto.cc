@@ -973,7 +973,20 @@ private:
     pto_analysis::PtoRegionScan scan = pto_analysis::ScanPtoRegion(region);
     if (!scan.has_any_parallel) {
       // Pure hand-written VMI region (possibly with control flow): skipped
-      // entirely; no lanes annotation required.
+      // except for tl.tileop.reduce, which has no PTO lowering and would
+      // otherwise hit an internal ReduceLowerer ICHECK abort.
+      PostOrderVisit(region, [&](const ObjectRef &n) {
+        if (const auto *call = n.as<CallNode>()) {
+          if (const auto *op_node = call->op.as<OpNode>()) {
+            if (op_node->name == "tl.tileop.reduce") {
+              current_region_ = region_seq_++;
+              current_lanes_ = 0;
+              SetRegionContext();
+              Fail("expression", "cross-lane reduce is not supported");
+            }
+          }
+        }
+      });
       defs_ = std::move(saved);
       return;
     }
