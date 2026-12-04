@@ -28,6 +28,16 @@ size_t LogicalAxisIndex(size_t ndim, LogicalAxis axis) {
   return axis == LogicalAxis::kRow ? ndim - 2 : ndim - 1;
 }
 
+DataType CommonIndexDType(std::initializer_list<PrimExpr> exprs) {
+  int bits = 32;
+  for (const PrimExpr &e : exprs) {
+    if (e.defined() && e.dtype().is_int() && e.dtype().bits() > bits) {
+      bits = e.dtype().bits();
+    }
+  }
+  return DataType::Int(bits);
+}
+
 PrimExpr MakeL1BasePtr(const FillNode &op) {
   auto I = [](int64_t value) { return make_const(DataType::Int(32), value); };
   size_t ndim = op.region.size();
@@ -36,7 +46,10 @@ PrimExpr MakeL1BasePtr(const FillNode &op) {
     indices.push_back(i + 2 < ndim ? op.region[i]->min
                                    : make_zero(op.region[i]->min.dtype()));
   }
-  PrimExpr matrix_elements = op.dst->shape[ndim - 2] * op.dst->shape[ndim - 1];
+  DataType shape_dtype =
+      CommonIndexDType({op.dst->shape[ndim - 2], op.dst->shape[ndim - 1]});
+  PrimExpr matrix_elements = cast(shape_dtype, op.dst->shape[ndim - 2]) *
+                             cast(shape_dtype, op.dst->shape[ndim - 1]);
   return Call(DataType::Handle(), tl::access_ptr(),
               {BufferLoad(op.dst, indices), matrix_elements, I(kAccessWrite)});
 }
@@ -96,16 +109,24 @@ Stmt LowerL1Fill(const FillNode &op, const LowerArgs &lower_args,
          "or exactly 32 bits, got "
       << op.dst->dtype;
 
-  PrimExpr dst_pitch_blocks = analyzer->Simplify(info.outer1 * info.row_frac);
-  PrimExpr c0_start = analyzer->Simplify(FloorDiv(c0_range->min, info.c0));
+  DataType idx_dtype = CommonIndexDType(
+      {info.outer1, info.row_frac, info.c0, c0_range->min, c0_range->extent,
+       row16_range->min, row16_range->extent});
+  auto as_idx = [&](const PrimExpr &e) {
+    return e.dtype() == idx_dtype ? e : cast(idx_dtype, e);
+  };
+  PrimExpr c0_width = as_idx(info.c0);
+  PrimExpr dst_pitch_blocks =
+      analyzer->Simplify(as_idx(info.outer1) * as_idx(info.row_frac));
+  PrimExpr c0_start =
+      analyzer->Simplify(FloorDiv(as_idx(c0_range->min), c0_width));
   PrimExpr repeat_times =
-      analyzer->Simplify(FloorDiv(c0_range->extent, info.c0));
-  PrimExpr row_start = row16_range->min;
-  PrimExpr block_num = row16_range->extent;
+      analyzer->Simplify(FloorDiv(as_idx(c0_range->extent), c0_width));
+  PrimExpr row_start = as_idx(row16_range->min);
+  PrimExpr block_num = as_idx(row16_range->extent);
   PrimExpr dst_gap = analyzer->Simplify(dst_pitch_blocks - block_num);
-  PrimExpr byte_offset =
-      analyzer->Simplify((c0_start * dst_pitch_blocks + row_start) *
-                         make_const(c0_range->min.dtype(), 32));
+  PrimExpr byte_offset = analyzer->Simplify(
+      (c0_start * dst_pitch_blocks + row_start) * make_const(idx_dtype, 32));
   int fill_word_bits = bits <= 16 ? 16 : 32;
 
   return Evaluate(

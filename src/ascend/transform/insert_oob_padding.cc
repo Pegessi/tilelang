@@ -123,7 +123,8 @@ std::vector<Stmt> MakeL1PaddingStmts(const AscendCopyNode *copy,
   if (dst_region_layout.modes.size() == 3) {
     int batch_axis = dst_region_layout.modes[2].axis;
     PrimExpr valid_batches = bounded.dst[batch_axis]->extent;
-    if (analyzer->CanProve(valid_batches == 0))
+    if (analyzer->CanProveEqual(valid_batches,
+                                make_zero(valid_batches.dtype())))
       return stmts;
     // Only valid batches need M/N tail fills; skipped batches stay untouched.
     matrix_copy.CopyOnWrite()->dst_range.Set(batch_axis,
@@ -281,16 +282,18 @@ Optional<Stmt> MakeMxKTailFill(const Copy &copy, LogicalAxis semantic_k_axis,
   size_t ndim = copy->dst_range.size();
   size_t k_axis = semantic_k_axis == LogicalAxis::kRow ? ndim - 2 : ndim - 1;
   size_t mn_axis = semantic_k_axis == LogicalAxis::kRow ? ndim - 1 : ndim - 2;
-  PrimExpr zero = make_zero(copy->dst_range[k_axis]->extent.dtype());
-  if (!analyzer->CanProveEqual(copy->dst_range[k_axis]->min, zero) ||
-      !analyzer->CanProveEqual(copy->dst_range[mn_axis]->min, zero)) {
+  PrimExpr k_min = copy->dst_range[k_axis]->min;
+  PrimExpr mn_min = copy->dst_range[mn_axis]->min;
+  if (!analyzer->CanProveEqual(k_min, make_zero(k_min.dtype())) ||
+      !analyzer->CanProveEqual(mn_min, make_zero(mn_min.dtype()))) {
     return std::nullopt;
   }
 
   PrimExpr actual_k = analyzer->Simplify(copy->dst_range[k_axis]->extent);
-  PrimExpr shape_k = copy->dst->shape[k_axis];
-  PrimExpr shape_mn = copy->dst->shape[mn_axis];
-  auto C = [&](int64_t value) { return make_const(actual_k.dtype(), value); };
+  DataType idx_dtype = actual_k.dtype();
+  PrimExpr shape_k = cast(idx_dtype, copy->dst->shape[k_axis]);
+  PrimExpr shape_mn = cast(idx_dtype, copy->dst->shape[mn_axis]);
+  auto C = [&](int64_t value) { return make_const(idx_dtype, value); };
   PrimExpr k64 = analyzer->Simplify(FloorDiv(actual_k + C(63), C(64)) * C(64));
   ICHECK(analyzer->CanProveEqual(FloorMod(shape_k, C(64)), C(0)))
       << "Ascend MX K-tail fill requires the L1 K allocation extent to "
@@ -313,7 +316,8 @@ Optional<Stmt> MakeMxKTailFill(const Copy &copy, LogicalAxis semantic_k_axis,
                                 padded_k, analyzer->Simplify(k64 - padded_k)));
     fill_region.Set(mn_axis, Range::FromMinExtent(C(0), shape_mn));
   } else {
-    ICHECK(analyzer->CanProveEqual(FloorMod(shape_mn, info.c0), C(0)))
+    ICHECK(analyzer->CanProveEqual(FloorMod(shape_mn, cast(idx_dtype, info.c0)),
+                                   C(0)))
         << "Ascend MX K-tail fill requires a MajorMN extent divisible by "
            "the operand C0 width, got MN="
         << shape_mn << " and C0=" << info.c0;

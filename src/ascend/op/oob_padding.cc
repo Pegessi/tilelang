@@ -29,6 +29,16 @@ size_t LogicalAxisIndex(size_t ndim, LogicalAxis axis) {
   return axis == LogicalAxis::kRow ? ndim - 2 : ndim - 1;
 }
 
+DataType CommonIndexDType(std::initializer_list<PrimExpr> exprs) {
+  int bits = 32;
+  for (const PrimExpr &e : exprs) {
+    if (e.defined() && e.dtype().is_int() && e.dtype().bits() > bits) {
+      bits = e.dtype().bits();
+    }
+  }
+  return DataType::Int(bits);
+}
+
 Array<Range>
 MakeFractalFillRegion(const CopyNode &op, const AscendFractalLayoutInfo &layout,
                       const PrimExpr &c0_min, const PrimExpr &c0_extent,
@@ -247,12 +257,13 @@ Stmt MakeL1Fill(const Buffer &dst, const Array<Range> &region,
     const Range &range = region[axis];
     if (is_one(range->extent))
       continue;
-    Var plane("plane", range->extent.dtype());
+    DataType plane_dtype = CommonIndexDType({range->min, range->extent});
+    Var plane("plane", plane_dtype);
     Array<Range> matrix_region = region;
-    matrix_region.Set(axis, Range::FromMinExtent(range->min + plane,
-                                                 make_const(plane.dtype(), 1)));
-    return For(plane, 0, range->extent, ForKind::kSerial,
-               MakeL1Fill(dst, matrix_region, value));
+    matrix_region.Set(axis, Range::FromMinExtent(cast(plane_dtype, range->min) + plane,
+                                                 make_const(plane_dtype, 1)));
+    return For(plane, make_zero(plane_dtype), cast(plane_dtype, range->extent),
+               ForKind::kSerial, MakeL1Fill(dst, matrix_region, value));
   }
   Array<PrimExpr> mins;
   Array<PrimExpr> region_args;
@@ -271,14 +282,23 @@ Stmt MakeL1Fill(const Buffer &dst, const Array<Range> &region,
 Optional<Stmt> MakeL1ColPadding(const AscendCopyNode &op,
                                 const AscendFractalLayoutInfo &layout,
                                 arith::Analyzer *analyzer,
-                                const PrimExpr &valid_cols) {
-  auto I = [](int64_t v) { return make_const(DataType::Int(32), v); };
+                                const PrimExpr &valid_cols_in) {
   size_t dst_ndim = op.dst_range.size();
   ICHECK_GE(dst_ndim, 2U);
-  PrimExpr dst_rows = op.dst_range[dst_ndim - 2]->extent;
-  PrimExpr dst_cols = op.dst_range[dst_ndim - 1]->extent;
-  PrimExpr dst_row_min = op.dst_range[dst_ndim - 2]->min;
-  PrimExpr dst_col_min = op.dst_range[dst_ndim - 1]->min;
+  DataType idx_dtype = CommonIndexDType(
+      {op.dst_range[dst_ndim - 2]->min, op.dst_range[dst_ndim - 2]->extent,
+       op.dst_range[dst_ndim - 1]->min, op.dst_range[dst_ndim - 1]->extent,
+       valid_cols_in, layout.rows, layout.c0, layout.outer1, layout.row_frac});
+  auto as_idx = [&](const PrimExpr &e) {
+    return e.dtype() == idx_dtype ? e : cast(idx_dtype, e);
+  };
+  auto I = [&](int64_t v) { return make_const(idx_dtype, v); };
+  PrimExpr dst_rows = as_idx(op.dst_range[dst_ndim - 2]->extent);
+  PrimExpr dst_cols = as_idx(op.dst_range[dst_ndim - 1]->extent);
+  PrimExpr dst_row_min = as_idx(op.dst_range[dst_ndim - 2]->min);
+  PrimExpr dst_col_min = as_idx(op.dst_range[dst_ndim - 1]->min);
+  PrimExpr valid_cols = as_idx(valid_cols_in);
+  PrimExpr c0 = as_idx(layout.c0);
   PrimExpr tail_cols = dst_cols - valid_cols;
   if (analyzer->CanProve(tail_cols <= I(0))) {
     return std::nullopt;
@@ -290,22 +310,22 @@ Optional<Stmt> MakeL1ColPadding(const AscendCopyNode &op,
       << valid_cols << " and destination=" << dst_cols;
   ICHECK(analyzer->CanProveEqual(dst_row_min, I(0)) &&
          analyzer->CanProveEqual(dst_col_min, I(0)) &&
-         analyzer->CanProveEqual(dst_rows, layout.rows))
+         analyzer->CanProveEqual(dst_rows, as_idx(layout.rows)))
       << "Ascend GM->L1 col padding requires a zero-based destination "
          "region covering the full row axis; got destination ranges "
       << op.dst_range;
 
-  PrimExpr valid_c0_blocks = FloorDiv(valid_cols + layout.c0 - I(1), layout.c0);
-  PrimExpr dst_c0_blocks = FloorDiv(dst_cols + layout.c0 - I(1), layout.c0);
+  PrimExpr valid_c0_blocks = FloorDiv(valid_cols + c0 - I(1), c0);
+  PrimExpr dst_c0_blocks = FloorDiv(dst_cols + c0 - I(1), c0);
   PrimExpr tail_c0_blocks = dst_c0_blocks - valid_c0_blocks;
   if (analyzer->CanProve(tail_c0_blocks <= I(0))) {
     return std::nullopt;
   }
 
-  PrimExpr dst_n = layout.outer1 * layout.row_frac;
+  PrimExpr dst_n = as_idx(layout.outer1) * as_idx(layout.row_frac);
   Array<Range> fill_region =
-      MakeFractalFillRegion(op, layout, valid_c0_blocks * layout.c0,
-                            tail_c0_blocks * layout.c0, I(0), dst_n);
+      MakeFractalFillRegion(op, layout, valid_c0_blocks * c0,
+                            tail_c0_blocks * c0, I(0), dst_n);
   PrimExpr fill_value = op.pad_value.value_or(make_zero(op.dst->dtype));
   return MakeL1Fill(op.dst, fill_region, fill_value);
 }
@@ -313,14 +333,23 @@ Optional<Stmt> MakeL1ColPadding(const AscendCopyNode &op,
 Optional<Stmt> MakeL1RowPadding(const AscendCopyNode &op,
                                 const AscendFractalLayoutInfo &layout,
                                 arith::Analyzer *analyzer,
-                                const PrimExpr &valid_rows) {
-  auto I = [](int64_t v) { return make_const(DataType::Int(32), v); };
+                                const PrimExpr &valid_rows_in) {
   size_t dst_ndim = op.dst_range.size();
   ICHECK_GE(dst_ndim, 2U);
-  PrimExpr dst_rows = op.dst_range[dst_ndim - 2]->extent;
-  PrimExpr dst_cols = op.dst_range[dst_ndim - 1]->extent;
-  PrimExpr dst_row_min = op.dst_range[dst_ndim - 2]->min;
-  PrimExpr dst_col_min = op.dst_range[dst_ndim - 1]->min;
+  DataType idx_dtype = CommonIndexDType(
+      {op.dst_range[dst_ndim - 2]->min, op.dst_range[dst_ndim - 2]->extent,
+       op.dst_range[dst_ndim - 1]->min, op.dst_range[dst_ndim - 1]->extent,
+       valid_rows_in, layout.cols, layout.c0});
+  auto as_idx = [&](const PrimExpr &e) {
+    return e.dtype() == idx_dtype ? e : cast(idx_dtype, e);
+  };
+  auto I = [&](int64_t v) { return make_const(idx_dtype, v); };
+  PrimExpr dst_rows = as_idx(op.dst_range[dst_ndim - 2]->extent);
+  PrimExpr dst_cols = as_idx(op.dst_range[dst_ndim - 1]->extent);
+  PrimExpr dst_row_min = as_idx(op.dst_range[dst_ndim - 2]->min);
+  PrimExpr dst_col_min = as_idx(op.dst_range[dst_ndim - 1]->min);
+  PrimExpr valid_rows = as_idx(valid_rows_in);
+  PrimExpr c0 = as_idx(layout.c0);
   PrimExpr tail_rows = dst_rows - valid_rows;
   // A full-row tail is outside the non-singleton tile-origin contract rather
   // than padding work for a valid partial tail.
@@ -335,16 +364,16 @@ Optional<Stmt> MakeL1RowPadding(const AscendCopyNode &op,
       << valid_rows << " and destination=" << dst_rows;
   ICHECK(analyzer->CanProveEqual(dst_row_min, I(0)) &&
          analyzer->CanProveEqual(dst_col_min, I(0)) &&
-         analyzer->CanProveEqual(dst_cols, layout.cols))
+         analyzer->CanProveEqual(dst_cols, as_idx(layout.cols)))
       << "Ascend GM->L1 row padding requires a zero-based destination "
          "region covering the full col axis; got destination ranges "
       << op.dst_range;
 
   // ND2NZ does not initialize missing rows inside a row16 fractal. Keep the
   // exact tail visible as tl.fill until target lowering.
-  PrimExpr dst_c0_blocks = FloorDiv(dst_cols + layout.c0 - I(1), layout.c0);
+  PrimExpr dst_c0_blocks = FloorDiv(dst_cols + c0 - I(1), c0);
   Array<Range> fill_region = MakeFractalFillRegion(
-      op, layout, I(0), dst_c0_blocks * layout.c0, valid_rows, tail_rows);
+      op, layout, I(0), dst_c0_blocks * c0, valid_rows, tail_rows);
   PrimExpr fill_value = op.pad_value.value_or(make_zero(op.dst->dtype));
   return MakeL1Fill(op.dst, fill_region, fill_value);
 }
