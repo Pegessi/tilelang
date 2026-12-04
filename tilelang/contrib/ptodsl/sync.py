@@ -7,6 +7,15 @@ from .common import unwrap_surface_value
 
 
 _CROSS_CORE_MODES = (0, 1, 2, 4)
+_SHORT_PIPE_NAMES = frozenset({"S", "V", "M", "MTE1", "MTE2", "MTE3", "FIX", "ALL"})
+
+
+def _normalize_ffts_pipe(pipe):
+    if isinstance(pipe, str):
+        upper = pipe.strip().upper()
+        if upper in _SHORT_PIPE_NAMES:
+            return f"PIPE_{upper}"
+    return pipe
 
 
 def _event_id_operand(flag_id, *, context, dtype):
@@ -36,7 +45,7 @@ def _ascend_cross_core_flag(mode_id, pipe, flag_id, *, is_set):
     # remain on the low-level pto.sync.set/wait surface.
     op = mlir_pto.sync_set if is_set else mlir_pto.sync_wait
     op(
-        pipe,
+        _normalize_ffts_pipe(pipe),
         unwrap_surface_value(_event_id_operand(flag_id, context=context, dtype=pto.index)),
         ffts_mode=mode_id,
     )
