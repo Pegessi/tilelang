@@ -3338,21 +3338,21 @@ inline void PrintConst(const FloatImmNode *op, std::ostream &os,
     std::ostringstream temp;
     if (std::isinf(op->value)) {
       temp << "tl::limits::";
-      if (op->dtype.is_float()) {
-        temp << (op->value < 0 ? "kFloatNInf" : "kFloatInf");
-      } else if (op->dtype.is_float16()) {
+      if (op->dtype.is_float16()) {
         temp << (op->value < 0 ? "kHalfNInf" : "kHalfInf");
-      } else {
+      } else if (op->dtype.is_bfloat16()) {
         temp << (op->value < 0 ? "kBf16NInf" : "kBf16Inf");
+      } else {
+        temp << (op->value < 0 ? "kFloatNInf" : "kFloatInf");
       }
     } else if (std::isnan(op->value)) {
       temp << "tl::limits::";
-      if (op->dtype.is_float()) {
-        temp << "kFloatNaN";
-      } else if (op->dtype.is_float16()) {
+      if (op->dtype.is_float16()) {
         temp << "kHalfNaN";
-      } else {
+      } else if (op->dtype.is_bfloat16()) {
         temp << "kBf16NaN";
+      } else {
+        temp << "kFloatNaN";
       }
     } else {
       p->PrintType(op->dtype, temp);
@@ -3366,10 +3366,20 @@ inline void PrintConst(const FloatImmNode *op, std::ostream &os,
   }
   // Type code is kFloat8_e5m2 or kE4M4Float
   if (op->dtype.is_float8() || op->dtype.is_float4()) {
-    p->PrintType(op->dtype, os);
-    os << '(' << std::hexfloat << op->value << 'f';
-    os << "/*" << std::scientific << op->value << "*/";
-    os << ')';
+    std::ostringstream temp;
+    p->PrintType(op->dtype, temp);
+    if (std::isinf(op->value)) {
+      temp << "(tl::limits::" << (op->value < 0 ? "kFloatNInf" : "kFloatInf")
+           << ')';
+    } else if (std::isnan(op->value)) {
+      temp << "(tl::limits::kFloatNaN)";
+    } else {
+      temp << '(' << std::hexfloat << op->value << 'f';
+      temp << "/*" << std::scientific << op->value << "*/";
+      temp << ')';
+    }
+    p->MarkConst(temp.str());
+    os << temp.str();
     return;
   }
   // Type code is kFloat64/kFloat32 (kFloat16 is handled above)
