@@ -2681,26 +2681,25 @@ void CodeGenTileLangAscend::VisitExpr_(const BufferLoadNode *op,
   // struct whose operator= does not support __ubuf__ to local assignment.
   if (value_dtype.is_scalar() && tl::IsAscendVectorizableFP8(value_dtype)) {
     auto it = alloc_storage_scope_.find(buf_var);
-    if (it != alloc_storage_scope_.end()) {
-      const std::string &scope = it->second;
-      if (scope == "shared" || scope == "shared.dyn") {
-        // __ubuf__ does not support custom struct pointer
-        ICHECK_EQ(op->indices.size(), 1);
-        PrimExpr index = op->indices[0];
-        std::string buf_name = GetVarID(buf_var);
+    const std::string scope = it != alloc_storage_scope_.end()
+                                  ? it->second
+                                  : std::string(op->buffer.scope());
+    if (scope == "shared" || scope == "shared.dyn" ||
+        (vf_mode_ == VFMode::kSimt && scope == "global")) {
+      ICHECK_EQ(op->indices.size(), 1);
+      PrimExpr index = op->indices[0];
+      std::string buf_name = GetVarID(buf_var);
 
-        // tl::float_e4m3_t::from_bits(*(__ubuf__ uint8_t*)(buf + off))
-        os << GetAscendFP8ScalarValueType(value_dtype) << "::from_bits("
-           << "*(";
-        PrintStorageScope(scope, os);
-        os << "uint8_t*)(" << buf_name;
-        if (!is_zero(index)) {
-          os << " + ";
-          PrintExpr(index, os);
-        }
-        os << "))";
-        return;
+      os << GetAscendFP8ScalarValueType(value_dtype) << "::from_bits("
+         << "*(";
+      PrintStorageScope(scope, os);
+      os << "uint8_t*)(" << buf_name;
+      if (!is_zero(index)) {
+        os << " + ";
+        PrintExpr(index, os);
       }
+      os << "))";
+      return;
     }
   }
 
@@ -2828,22 +2827,21 @@ void CodeGenTileLangAscend::VisitStmt_(const BufferStoreNode *op) {
   // struct on a __ubuf__ lvalue target.
   if (value_dtype.is_scalar() && tl::IsAscendVectorizableFP8(value_dtype)) {
     auto it = alloc_storage_scope_.find(buf_var);
-    if (it != alloc_storage_scope_.end()) {
-      const std::string &scope = it->second;
-      if (scope == "shared" || scope == "shared.dyn") {
-        // __ubuf__ does not support custom struct pointer
-        ICHECK_EQ(op->indices.size(), 1);
-        std::string buf_name = GetVarID(buf_var);
-        std::string value = PrintExpr(op->value);
+    const std::string scope = it != alloc_storage_scope_.end()
+                                  ? it->second
+                                  : std::string(op->buffer.scope());
+    if (scope == "shared" || scope == "shared.dyn" ||
+        (vf_mode_ == VFMode::kSimt && scope == "global")) {
+      ICHECK_EQ(op->indices.size(), 1);
+      std::string buf_name = GetVarID(buf_var);
+      std::string value = PrintExpr(op->value);
 
-        // ((__ubuf__ uint8_t*)buf)[off] = value.data;
-        PrintIndent();
-        stream << "((";
-        PrintStorageScope(scope, stream);
-        stream << "uint8_t*)" << buf_name << ")[" << PrintExpr(index_expr)
-               << "] = " << value << ".data;\n";
-        return;
-      }
+      PrintIndent();
+      stream << "((";
+      PrintStorageScope(scope, stream);
+      stream << "uint8_t*)" << buf_name << ")[" << PrintExpr(index_expr)
+             << "] = (" << value << ").data;\n";
+      return;
     }
   }
 

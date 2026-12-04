@@ -87,6 +87,9 @@ struct float_e4m3_t {
 
   TL_DEVICE float_e4m3_t(float x) : data(detail::cast_float_to_fp8_e4m3(x)) {}
 
+  TL_DEVICE float_e4m3_t(float8_e4m3_t x)
+      : data(*reinterpret_cast<const uint8_t *>(&x)) {}
+
   TL_DEVICE float_e4m3_t &operator=(float x) {
     data = detail::cast_float_to_fp8_e4m3(x);
     return *this;
@@ -96,6 +99,10 @@ struct float_e4m3_t {
     float_e4m3_t result;
     result.data = x;
     return result;
+  }
+
+  TL_DEVICE operator float8_e4m3_t() const {
+    return *reinterpret_cast<const float8_e4m3_t *>(&data);
   }
 
   TL_DEVICE operator float() const {
