@@ -7171,6 +7171,18 @@ void CodeGenTileLangPTO::VisitExpr_(const CallNode *op,
 
 void CodeGenTileLangPTO::VisitExpr_(const FloatImmNode *op,
                                     std::ostream &os) { // NOLINT(*)
+  if (op->dtype.is_float8_e4m3fn() || op->dtype.is_float8_e5m2()) {
+    std::ostringstream literal;
+    literal << "float.fromhex('" << FlexibleHexFormat(op->value) << "')";
+    if (inside_simtvf_body_) {
+      os << "tl.fp8_byte_from_float(" << literal.str() << ", "
+         << ScalarType(op->dtype) << ")";
+    } else {
+      MarkConst(literal.str());
+      os << literal.str();
+    }
+    return;
+  }
   if (!op->dtype.is_bfloat16()) {
     CodeGenTileLangPY::VisitExpr_(op, os);
     return;
@@ -7527,6 +7539,9 @@ bool CodeGenTileLangPTO::TryEmitUnaryMath_(const std::string &name,
   }
   const UnaryMathForm &form = it->second;
   std::string value = PrintExpr_(arg);
+  if (arg.as<FloatImmNode>() != nullptr) {
+    value = "pto.const(" + value + ", dtype=" + ScalarType(dtype) + ")";
+  }
   // PTO's packed unary micro-ops omit f32x2. Scalarize these operations just
   // like min/max above so PTOAS receives only supported scalar f32 ops.
   if (inside_simtvf_body_ && IsFloat32Pair(dtype)) {

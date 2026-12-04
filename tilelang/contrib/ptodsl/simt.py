@@ -110,8 +110,19 @@ def fp8_byte_load(buffer, index, dtype):
     return wrap_surface_value(llvm.LoadOp(IntegerType.get_signless(8), pointer).res)
 
 
+def fp8_byte_from_float(value, dtype):
+    """Convert a scalar float literal or value into an FP8 storage byte."""
+    f32_val = pto.const(float(value), dtype=pto.f32) if isinstance(value, (int, float)) else value
+    vec = pto.Vec(pto.f32, 2, init=(f32_val, pto.const(0.0, dtype=pto.f32)))
+    out_local = pto.alloc_buffer((2,), dtype)
+    pto.store(pto.cast(vec, dtype, rounding="r", saturation="sat"), out_local, 0, contiguous=2)
+    return fp8_byte_load(out_local, 0, dtype)
+
+
 def fp8_byte_store(value, buffer, index, dtype):
     """Store one FP8 storage byte through its integer representation."""
+    if isinstance(value, (int, float)):
+        value = fp8_byte_from_float(value, dtype)
     address, offset = resolve_address_access(buffer, index)
     pointer = _emit_llvm_byte_pointer(address, offset, dtype.resolve())
     llvm.StoreOp(unwrap_surface_value(value), pointer)
