@@ -47,6 +47,17 @@ inline bool IsFp4Scalar(const DataType &dt) {
 // The 1-byte packed-pair form: same type_code, bits=4, lanes=2.
 inline DataType Fp4x2() { return DataType::Float4E2M1FN(2); }
 
+// Inspect underlying storage pointer element dtype when present so byte-backed
+// `T.view` aliases (e.g. int8 storage viewed as float4_e2m1fn) are not treated
+// as genuine unpacked fp4 allocations.
+inline DataType GetBufferStorageDType(const Buffer &buf) {
+  const auto *ptr_type = buf->data->type_annotation.as<PointerTypeNode>();
+  if (!ptr_type)
+    return buf->dtype;
+  const auto *prim_type = ptr_type->element_type.as<PrimTypeNode>();
+  return prim_type ? prim_type->dtype : buf->dtype;
+}
+
 // Collect the data Vars of buffers that are genuinely allocated / typed as fp4
 // scalar: AllocBuffer/DeclBuffer with fp4 dtype and PrimFunc params whose
 // pointer element type is fp4. These are the only vars whose accesses we halve.
@@ -64,7 +75,8 @@ public:
       }
     }
     for (const auto &kv : f->buffer_map) {
-      if (IsFp4Scalar(kv.second->dtype))
+      if (IsFp4Scalar(kv.second->dtype) &&
+          IsFp4Scalar(GetBufferStorageDType(kv.second)))
         fp4_vars.insert(kv.second->data.get());
     }
     VisitStmt(f->body);
@@ -72,12 +84,14 @@ public:
 
 private:
   void VisitStmt_(const AllocBufferNode *op) final {
-    if (IsFp4Scalar(op->buffer->dtype))
+    if (IsFp4Scalar(op->buffer->dtype) &&
+        IsFp4Scalar(GetBufferStorageDType(op->buffer)))
       fp4_vars.insert(op->buffer->data.get());
     StmtExprVisitor::VisitStmt_(op);
   }
   void VisitStmt_(const DeclBufferNode *op) final {
-    if (IsFp4Scalar(op->buffer->dtype))
+    if (IsFp4Scalar(op->buffer->dtype) &&
+        IsFp4Scalar(GetBufferStorageDType(op->buffer)))
       fp4_vars.insert(op->buffer->data.get());
     StmtExprVisitor::VisitStmt_(op);
   }
@@ -107,7 +121,7 @@ private:
   // Retype an fp4-scalar buffer to fp4x2, halving the innermost dim, strides,
   // and elem_offset so the buffer now counts in packed-pair (byte) units.
   Buffer RemapBuffer(const Buffer &buffer) {
-    if (!IsFp4Scalar(buffer->dtype))
+    if (!IsFp4Scalar(buffer->dtype) || !IsFp4Var(buffer->data.get()))
       return buffer;
     Buffer buf = buffer;
     auto *w = buf.CopyOnWrite();
@@ -149,7 +163,7 @@ private:
 
   PrimExpr VisitExpr_(const BufferLoadNode *op) final {
     auto node = Downcast<BufferLoad>(StmtExprMutator::VisitExpr_(op));
-    if (IsFp4Scalar(node->buffer->dtype)) {
+    if (IsFp4Scalar(node->buffer->dtype) && IsFp4Var(node->buffer->data.get())) {
       ICHECK_EQ(node->indices.size(), 1U)
           << "RewriteFp4ToFp4x2 expects flat (1-D) fp4 buffers; run after "
              "FlattenBuffer";
@@ -162,7 +176,7 @@ private:
 
   Stmt VisitStmt_(const BufferStoreNode *op) final {
     auto node = Downcast<BufferStore>(StmtExprMutator::VisitStmt_(op));
-    if (IsFp4Scalar(node->buffer->dtype)) {
+    if (IsFp4Scalar(node->buffer->dtype) && IsFp4Var(node->buffer->data.get())) {
       ICHECK_EQ(node->indices.size(), 1U)
           << "RewriteFp4ToFp4x2 expects flat (1-D) fp4 buffers; run after "
              "FlattenBuffer";
