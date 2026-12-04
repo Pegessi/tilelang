@@ -42,6 +42,7 @@ cdef int DLPACK_MAJOR_VERSION = 1
 cdef int DLPACK_EXT_DEVICE = 12
 cdef const char* DLPACK_EXCHANGE_CAPSULE = "dlpack_exchange_api"
 cdef DLPackExchangeAPI* torch_exchange_original_api = NULL
+cdef DLPackCurrentWorkStream torch_exchange_original_work_stream = NULL
 cdef DLPackExchangeAPI torch_exchange_patched_api
 cdef object torch_exchange_original_capsule = None
 cdef object torch_npu_stream_getter = None
@@ -55,7 +56,7 @@ cdef int torch_npu_current_work_stream(
     if device_type == DLPACK_EXT_DEVICE:
         out_stream[0] = <void*><uintptr_t>torch_npu_stream_getter(device_id)
         return 0
-    return torch_exchange_original_api.current_work_stream(
+    return torch_exchange_original_work_stream(
         device_type,
         device_id,
         out_stream,
@@ -65,6 +66,7 @@ cdef int torch_npu_current_work_stream(
 def install_torch_npu_stream_exchange():
     """Route TVM-FFI Ascend submissions to Torch's current NPU stream."""
     global torch_exchange_original_api
+    global torch_exchange_original_work_stream
     global torch_exchange_original_capsule
     global torch_exchange_patched_api
     global torch_npu_stream_getter
@@ -130,11 +132,15 @@ def install_torch_npu_stream_exchange():
     )
 
     torch_exchange_original_api = exchange_api
+    torch_exchange_original_work_stream = exchange_api.current_work_stream
     torch_npu_stream_getter = stream_getter
     try:
         tensor_type.__dlpack_c_exchange_api__ = patched_capsule
+        exchange_api.current_work_stream = torch_npu_current_work_stream
     except BaseException:
+        exchange_api.current_work_stream = torch_exchange_original_work_stream
         torch_exchange_original_api = NULL
+        torch_exchange_original_work_stream = NULL
         torch_npu_stream_getter = None
         raise
 
